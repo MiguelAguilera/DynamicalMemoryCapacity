@@ -474,7 +474,7 @@ class MeanFieldHopfield:
 
 
 if __name__ == "__main__":
-    alpha = 0.02
+    alpha = 0.01
     theta = 0.25 * np.pi
     beta = 1 / 0.4
     A0 = rotation_matrix_2D(theta)

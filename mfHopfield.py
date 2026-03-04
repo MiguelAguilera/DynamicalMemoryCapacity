@@ -334,8 +334,8 @@ class MeanFieldHopfield:
     def run(self) -> None:
         """Run the full simulation for T steps."""
         for t in range(self.T - 1):
-            if (t + 1) % 50 == 0:
-                print(f"Step {t+1}/{self.T-1}")
+            # if (t + 1) % 50 == 0:
+                # print(f"Step {t+1}/{self.T-1}")
             self.step(t)
 
     def plot(self) -> None:

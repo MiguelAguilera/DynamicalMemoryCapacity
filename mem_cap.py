@@ -37,14 +37,6 @@ T = 1000
 K = 50
 L = 2
 
-# Candidate theta lists (kept as commented options). Only the LAST assignment is used.
-# thetas = np.array([np.pi * 0.25, np.pi * 0.35, np.pi * 0.45])
-# thetas = np.array([np.pi * 0.30, np.pi * 0.25, np.pi * 0.20, np.pi * 0.15, np.pi * 0.10, np.pi * 0.05])
-# thetas = np.array([np.pi * 0.0, np.pi * 0.05, np.pi * 0.10, np.pi * 0.15, np.pi * 0.20, np.pi * 0.25, np.pi * 0.30, np.pi * 0.35, np.pi * 0.40])
-# thetas = np.array([0, np.pi * 0.05, np.pi * 0.10, np.pi * 0.15])
-# thetas = np.array([0, np.pi * 0.05, np.pi * 0.10])
-
-# ACTIVE theta list (this is what the script uses)
 thetas = np.array([np.pi * 0.30, np.pi * 0.25, np.pi * 0.20, np.pi * 0.15, np.pi * 0.10, np.pi * 0.05])
 
 # Replicates for microscopic simulation

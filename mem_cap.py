@@ -22,7 +22,7 @@ Nbeta = 20
 beta_max = 20.0  # (currently unused, but kept)
 
 # Micro bisection speed-up: skip points far from MF estimate (expensive + not informative)
-SKIP_REL_AROUND_CRIT = 0.01  # skip if |alpha - alpha_c_hint| > 0.01
+SKIP_REL_AROUND_CRIT = 0.02  # skip if |alpha - alpha_c_hint| > 0.02
 
 # Toggle microscopic simulation (and its plotting)
 RUN_MICRO = True  # set to False to skip micro simulation + plotting
@@ -45,10 +45,7 @@ L = 2
 # thetas = np.array([0, np.pi * 0.05, np.pi * 0.10])
 
 # ACTIVE theta list (this is what the script uses)
-thetas = np.array([
-    np.pi * 0.25, np.pi * 0.0, np.pi * 0.05, np.pi * 0.10,
-    np.pi * 0.15, np.pi * 0.20, np.pi * 0.25, np.pi * 0.30
-])
+thetas = np.array([np.pi * 0.30, np.pi * 0.25, np.pi * 0.20, np.pi * 0.15, np.pi * 0.10, np.pi * 0.05])
 
 # Replicates for microscopic simulation
 n_reps = 5

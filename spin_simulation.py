@@ -68,15 +68,25 @@ def run_spin_simulation(
 
     
     
-
-    As = [random_soL(L)[0] for _ in range(ncycles)]
-    # As = [rotation_matrix_2D((np.random.rand() * 2 - 1)* np.pi) for _ in range(ncycles)]
-    if A0 is None:
-        A0, _ = random_soL(L, eigen_angles=0.25 * np.pi * np.ones(L // 2), plane_angles= [])
+    if L==2:
+    # if False:
+        # For L=2, we can just use simple 2D rotations for the cycles
+        As = [rotation_matrix_2D(np.random.rand() * 2 * np.pi) for _ in range(ncycles)]
+        if A0 is None:
+            A0 = rotation_matrix_2D(0.25 * np.pi)
+        else:
+            A0 = A0.copy()
+        As[0] = A0
     else:
-        A0 = A0.copy()
+        rng = np.random.default_rng(0)
+        As = [random_soL(L, rng=rng)[0] for _ in range(ncycles)]
+        # As = [rotation_matrix_2D((np.random.rand() * 2 - 1)* np.pi) for _ in range(ncycles)]
+        if A0 is None:
+            A0, _ = random_soL(L, eigen_angles=0.25 * np.pi * np.ones(L // 2), plane_angles= [] , rng=rng)
+        else:
+            A0 = A0.copy()
 
-    As[0] =  A0
+        As[0] =  A0
 
     if verbose:
         print("matrices:")
@@ -523,10 +533,10 @@ if __name__ == "__main__":
         alpha=alpha,
         # ncycles=1,
         Delta=0.1,
-        seed=0,
         # m1_init=m1_init,   # or None to start exactly at xis[0]
         plot=True,
         mem=None,
         verbose=True,
         entropy_production=False,
+        seed = 42
     )

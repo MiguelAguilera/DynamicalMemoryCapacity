@@ -1,5 +1,8 @@
 import os
-import inspect  # currently unused (kept to avoid any potential import-time side effects)
+import inspect
+from zipfile import Path  # currently unused (kept to avoid any potential import-time side effects)
+from statistics import NormalDist
+
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
@@ -8,6 +11,13 @@ import spin_simulation  # currently unused (kept to avoid any potential import-t
 from mfHopfield import MeanFieldHopfield
 from spin_simulation import run_spin_simulation
 from rotation_matrices import rotation_matrix_2D
+
+try:
+    from scipy.stats import t as student_t
+    HAVE_SCIPY = True
+except ImportError:
+    HAVE_SCIPY = False
+
 
 # =============================================================================
 # Global parameters
@@ -18,8 +28,8 @@ alpha_min = 0.0
 alpha_max = 0.3
 
 # Beta grid construction
-Nbeta = 20
-beta_max = 20.0  # (currently unused, but kept)
+Nbeta = 2**4
+beta_max = 50.0
 
 # Micro bisection speed-up: skip points far from MF estimate (expensive + not informative)
 SKIP_REL_AROUND_CRIT = 0.02  # skip if |alpha - alpha_c_hint| > 0.02
@@ -37,7 +47,12 @@ T = 1000
 K = 50
 L = 2
 
-thetas = np.array([np.pi * 0.30, np.pi * 0.25, np.pi * 0.20, np.pi * 0.15, np.pi * 0.10, np.pi * 0.05])
+# Spin simulation settings
+N_spin = 10_000
+
+thetas = np.pi * np.array([0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0])
+
+thetas = np.pi * np.array([0.25])
 
 # Replicates for microscopic simulation
 n_reps = 5
@@ -47,9 +62,6 @@ seed = 0
 torch.manual_seed(seed)
 np.random.seed(seed)
 
-# Spin simulation settings
-N_spin = 50_000
-
 # Threshold fractions (relative to amplitude at alpha ~ 0)
 mf_fraction = 0.5
 micro_fraction = 0.5
@@ -57,6 +69,11 @@ micro_fraction = 0.5
 # Bisection settings
 max_bisect_iter = 10
 alpha_tol = 1e-4
+
+# Error bar choice: "std", "sem", or "ci95"
+micro_err_mode = "sem"
+micro_ci_level = 0.95
+
 
 # =============================================================================
 # Simple disk cache (MF / micro kept separate)
@@ -73,7 +90,7 @@ def _tag_float(x: float, nd: int = 10) -> str:
 
 def _theta_tag(theta: float) -> str:
     """Store theta in units of pi for readability and stability in filenames."""
-    return _tag_float(theta / np.pi, 10)  # theta/pi in name
+    return _tag_float(theta / np.pi, 10)
 
 
 def _cache_path(
@@ -84,11 +101,13 @@ def _cache_path(
     K: int,
     L: int,
     N_spin: int | None = None,
-    n_reps: int | None = None,
+    seed_micro: int | None = None,
 ) -> str:
     """
     Build a cache filename based on model/simulation parameters.
     MF and micro caches are stored in separate subfolders.
+
+    For micro, cache is now PER SEED.
     """
     fname = (
         f"thetaPi={_theta_tag(theta)}"
@@ -96,11 +115,10 @@ def _cache_path(
         f"_T={T}_K={K}_L={L}"
     )
 
-    # Add micro-specific settings to filename
     if kind == "micro":
-        if N_spin is None or n_reps is None:
-            raise ValueError("For kind='micro', N_spin and n_reps must be provided")
-        fname += f"_Nspin={N_spin}_nreps={n_reps}"
+        if N_spin is None or seed_micro is None:
+            raise ValueError("For kind='micro', N_spin and seed_micro must be provided")
+        fname += f"_Nspin={N_spin}_seed={seed_micro}"
 
     fname += ".npz"
     return os.path.join(CACHE_ROOT, kind, fname)
@@ -138,48 +156,129 @@ def cached_m_norm(
     alpha: float,
     compute_fn,
     N_spin_cache: int | None = None,
-    n_reps_cache: int | None = None,
+    seed_micro_cache: int | None = None,
     overwrite: bool = False,
 ):
     """
     Cache wrapper for returning ||m||.
 
-    Parameters
-    ----------
-    kind : {'mf', 'micro'}
-        Cache namespace and filename format.
-    compute_fn : callable
-        Signature compute_fn(beta, alpha) -> float.
-    overwrite : bool
-        If True, recompute even if key exists in cache.
-
-    Notes
-    -----
-    This function preserves the original logging behavior.
+    For micro, cache is per-seed, so no averaging is done inside the cache layer.
     """
     path = _cache_path(
         kind, theta, Delta, T, K, L,
         N_spin=N_spin_cache,
-        n_reps=n_reps_cache,
+        seed_micro=seed_micro_cache,
     )
     cache = _load_cache(path)
     key = _make_key(beta, alpha)
 
-    # Cache hit (unless overwrite)
     if (not overwrite) and (key in cache):
         return cache[key]
 
-    # Cache miss (or forced overwrite)
     val = float(compute_fn(beta, alpha))
+    existed_before = key in cache
     cache[key] = val
     _save_cache(path, cache)
 
-    # Keep original print logic (even though overwrite message may appear on first write)
-    if overwrite and key in cache:
+    if overwrite and existed_before:
         print(f"[CACHE OVERWRITE {kind}] {path} | {key} | n={len(cache)}")
     else:
         print(f"[CACHE SAVE {kind}] {path} | n={len(cache)}")
     return val
+
+
+# =============================================================================
+# Error bar helpers
+# =============================================================================
+
+def _tcrit_95_fallback(df: int) -> float:
+    """
+    97.5th percentile of Student's t for df=1..30.
+    Used only if SciPy is unavailable and conf_level=0.95.
+    """
+    table = {
+        1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+        6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+        11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+        16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+        21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060,
+        26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+    }
+    return table.get(df, 1.96)
+
+
+def compute_errorbar(vals, mode: str = "std", conf_level: float = 0.95) -> float:
+    """
+    Compute error bar from replicate values.
+
+    Parameters
+    ----------
+    vals : array-like
+        Replicate values, possibly containing NaNs.
+    mode : {"std", "sem", "ci95"}
+        - "std": sample standard deviation
+        - "sem": standard error of the mean
+        - "ci95": half-width of the confidence interval for the mean
+    conf_level : float
+        Confidence level used when mode="ci95".
+
+    Returns
+    -------
+    float
+        Error bar half-width.
+    """
+    vals = np.asarray(vals, dtype=float)
+    vals = vals[np.isfinite(vals)]
+
+    n = len(vals)
+    if n <= 1:
+        return 0.0
+
+    s = np.std(vals, ddof=1)
+
+    if mode == "std":
+        return float(s)
+
+    if mode == "sem":
+        return float(s / np.sqrt(n))
+
+    if mode == "ci95":
+        if not (0.0 < conf_level < 1.0):
+            raise ValueError("conf_level must satisfy 0 < conf_level < 1.")
+
+        sem = s / np.sqrt(n)
+        alpha = 1.0 - conf_level
+
+        if HAVE_SCIPY:
+            tcrit = float(student_t.ppf(1.0 - alpha / 2.0, df=n - 1))
+        elif np.isclose(conf_level, 0.95):
+            tcrit = _tcrit_95_fallback(n - 1)
+        else:
+            tcrit = float(NormalDist().inv_cdf(1.0 - alpha / 2.0))
+
+        return float(tcrit * sem)
+
+    raise ValueError(f"Unknown error mode: {mode}. Use 'std', 'sem', or 'ci95'.")
+
+
+def errorbar_mode_label(mode: str, conf_level: float = 0.95) -> str:
+    """Return a short label for the legend."""
+    if mode == "std":
+        return "STD"
+    if mode == "sem":
+        return "SEM"
+    if mode == "ci95":
+        return f"{int(round(100 * conf_level))}% CI"
+    raise ValueError(f"Unknown error mode: {mode}.")
+
+
+def finite_mean(vals) -> float:
+    """NaN-safe mean without runtime warnings for all-NaN arrays."""
+    vals = np.asarray(vals, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    if len(vals) == 0:
+        return np.nan
+    return float(np.mean(vals))
 
 
 # =============================================================================
@@ -189,11 +288,6 @@ def cached_m_norm(
 def mf_m_norm_compute(theta, beta, alpha, K: int = 10):
     """
     Run mean-field simulation and return ||m|| averaged over the last K time steps.
-
-    Returns
-    -------
-    float
-        sqrt(mean_t (||m(t)||^2)) over the last K steps.
     """
     A0 = rotation_matrix_2D(theta)
 
@@ -207,48 +301,41 @@ def mf_m_norm_compute(theta, beta, alpha, K: int = 10):
     )
     sim.run()
 
-    m_hist_mf = sim.ms  # expected shape: (T+1, L) or similar
-    m_last_mf = m_hist_mf[-K:, :]  # last K rows
-    Kdiag = torch.diag(m_last_mf @ m_last_mf.T)  # squared norms for each of last K times
+    m_hist_mf = sim.ms
+    m_last_mf = m_hist_mf[-K:, :]
+    Kdiag = torch.diag(m_last_mf @ m_last_mf.T)
     return float(torch.mean(Kdiag).sqrt())
 
 
-def micro_m_norm_compute(theta, beta, alpha, n_reps: int = 5, K: int = 10):
+def micro_m_norm_compute_single_seed(theta, beta, alpha, seed_micro: int, K: int = 10):
     """
-    Run microscopic spin simulation n_reps times and return averaged ||m||.
-
-    Each replicate uses a different seed = seed + 1000*k.
+    Run one microscopic spin simulation for one seed and return ||m||.
 
     Returns
     -------
     float
-        Mean over replicates of sqrt(mean_t (||m(t)||^2)) on the last K steps.
+        sqrt(mean_t (||m(t)||^2)) on the last K steps.
     """
     A0 = rotation_matrix_2D(theta)
-    vals = []
 
-    for k in range(n_reps):
-        out = run_spin_simulation(
-            N=N_spin,
-            T=T,
-            beta=float(beta),
-            alpha=float(alpha),
-            A0=A0,
-            Delta=Delta,
-            seed=seed + 1000 * k,
-            m1_init=None,
-            plot=False,
-            mem=None,
-            verbose=False,
-        )
+    out = run_spin_simulation(
+        N=N_spin,
+        T=T,
+        beta=float(beta),
+        alpha=float(alpha),
+        A0=A0,
+        Delta=Delta,
+        seed=seed_micro,
+        m1_init=None,
+        plot=False,
+        mem=None,
+        verbose=False,
+    )
 
-        m_hist_micro = out["m_hist"]
-        # Take the last K time points, keep first L components, then transpose to shape (K, L)
-        m_last_micro = m_hist_micro[:L, -K:].T
-        Kmat = np.diag(m_last_micro @ m_last_micro.T)  # squared norms for each of last K times
-        vals.append(float(np.mean(Kmat) ** 0.5))
-
-    return float(np.mean(vals))
+    m_hist_micro = out["m_hist"]
+    m_last_micro = m_hist_micro[:L, -K:].T
+    Kmat = np.diag(m_last_micro @ m_last_micro.T)
+    return float(np.mean(Kmat) ** 0.5)
 
 
 # =============================================================================
@@ -264,21 +351,21 @@ def mf_m_norm(theta, beta, alpha, K: int = 10, overwrite: bool = False):
         alpha=alpha,
         compute_fn=lambda b, a: mf_m_norm_compute(theta, b, a, K=K),
         N_spin_cache=None,
-        n_reps_cache=None,
+        seed_micro_cache=None,
         overwrite=overwrite,
     )
 
 
-def micro_m_norm(theta, beta, alpha, n_reps: int = 5, K: int = 10, overwrite: bool = False):
-    """Cached microscopic ||m|| (includes N_spin and n_reps in cache key via filename)."""
+def micro_m_norm_single_seed(theta, beta, alpha, seed_micro: int, K: int = 10, overwrite: bool = False):
+    """Cached microscopic ||m|| for a single seed."""
     return cached_m_norm(
         kind="micro",
         theta=theta,
         beta=beta,
         alpha=alpha,
-        compute_fn=lambda b, a: micro_m_norm_compute(theta, b, a, n_reps=n_reps, K=K),
+        compute_fn=lambda b, a: micro_m_norm_compute_single_seed(theta, b, a, seed_micro=seed_micro, K=K),
         N_spin_cache=N_spin,
-        n_reps_cache=n_reps,
+        seed_micro_cache=seed_micro,
         overwrite=overwrite,
     )
 
@@ -299,30 +386,10 @@ def bisection_alpha_c(
     """
     Find alpha_c(beta) by bisection on alpha in [alpha_min, alpha_max],
     where alpha_c is defined as the largest alpha such that ||m|| > fraction * m(alpha_min).
-
-    Parameters
-    ----------
-    beta : float
-    m_func : callable
-        Signature m_func(beta, alpha, **m_kwargs) -> float
-    fraction : float
-        Threshold fraction relative to m(alpha_min)
-    alpha_c_hint : float or None
-        Optional estimate used to skip expensive evaluations (micro).
-    skip_rel : float or None
-        Relative band width around alpha_c_hint within which evaluations are performed.
-    enable_skip : bool
-        If True, use skip logic in eval_m().
-
-    Returns
-    -------
-    float
-        Estimated alpha_c, or NaN if never stable (always below threshold).
     """
     if m_kwargs is None:
         m_kwargs = {}
 
-    # Always compute m0 at alpha_min (needed to define the threshold)
     m0 = m_func(beta, alpha_min, **m_kwargs)
     if m0 <= 0:
         print(f"[beta={beta:.3f}] Warning: m0 <= 0 ({m0:.4e}), returning NaN.")
@@ -332,46 +399,32 @@ def bisection_alpha_c(
     print(f"[beta={beta:.3f}] m0={m0:.4f}, threshold={threshold:.4f}")
 
     def eval_m(alpha: float) -> float:
-        """
-        Skip heuristic (when enabled):
-        - far below alpha_c_hint => assume stable => return > threshold
-        - far above alpha_c_hint => assume unstable => return < threshold
-
-        NEW: if alpha_c_hint is NaN/inf, treat it as 0.0 so skipping is centered at 0.
-        """
         if not enable_skip:
             return m_func(beta, alpha, **m_kwargs)
 
         if skip_rel is None or alpha_c_hint is None:
             return m_func(beta, alpha, **m_kwargs)
 
-        # NEW: NaN/inf hint -> treat as 0 (skip around alpha_c = 0)
         hint = float(alpha_c_hint)
         if not np.isfinite(hint):
             hint = 0.0
         if hint < 0.0:
             hint = 0.0
 
-        # Do NOT skip alpha_min (we already computed it, but keep consistent)
         if abs(alpha - alpha_min) < 1e-15:
             return m0
 
-        lo_band =  hint - skip_rel
-        hi_band =  hint + skip_rel
+        lo_band = hint - skip_rel
+        hi_band = hint + skip_rel
 
-        # Below the band => assume still stable => definitely > threshold
         if alpha < lo_band:
             return 2 * threshold
 
-        # Above the band => assume unstable => definitely < threshold
         if alpha > hi_band:
             return 0 * threshold
 
-        # Within the band => actually compute
         return m_func(beta, alpha, **m_kwargs)
 
-    # Quick check at alpha_max:
-    # If still above threshold, alpha_max is a lower bound (no crossing in interval)
     m_max = eval_m(alpha_max)
     if m_max > threshold:
         print(
@@ -409,65 +462,91 @@ def bisection_alpha_c(
 # Main
 # =============================================================================
 
-u_grid = np.linspace(1 / Nbeta, 1.0, Nbeta)[::-1]
-
-mf_alpha_c = np.zeros((len(thetas), Nbeta))
-micro_alpha_c = np.zeros((len(thetas), Nbeta)) if RUN_MICRO else None
-betas_all = np.zeros((len(thetas), Nbeta))
+mf_alpha_c = np.zeros((len(thetas), Nbeta + 1))
+betas_all = np.zeros((len(thetas), Nbeta + 1))
 beta_cs = np.zeros(len(thetas))
+
+if RUN_MICRO:
+    # One alpha_c per seed
+    micro_alpha_c_runs = np.full((len(thetas), Nbeta + 1, n_reps), np.nan)
+    micro_alpha_c_mean = np.full((len(thetas), Nbeta + 1), np.nan)
+    micro_alpha_c_err = np.full((len(thetas), Nbeta + 1), np.nan)
+else:
+    micro_alpha_c_runs = None
+    micro_alpha_c_mean = None
+    micro_alpha_c_err = None
 
 print("=== BISECTION SEARCH FOR ALPHA_c(beta) (MF" + (" + MICRO" if RUN_MICRO else "") + ") ===")
 print(f"Cache policy: overwrite_mf={overwrite_mf}, overwrite_micro={overwrite_micro}")
 
 for itheta, theta in enumerate(thetas):
-    # Theoretical critical beta (as provided)
     beta_c = (
         (-(1 - Delta) * np.cos(theta) + np.sqrt((1 - Delta) ** 2 * np.cos(theta) ** 2 + Delta * (2 - Delta)))
         / Delta
     )
     beta_cs[itheta] = beta_c
 
-    betas = beta_c / u_grid
+    Ts = 1.0 / beta_max + (1.0 / beta_c - 1.0 / beta_max) * np.arange(Nbeta + 1) / Nbeta
+    betas = 1 / Ts[::-1]
     betas_all[itheta, :] = betas
 
     print("\n" + "=" * 80)
-    print(f"theta = {theta:.6f} rad  (theta/pi={theta/np.pi:.6f})")
+    print(f"theta = {theta:.6f} rad  (theta/pi={theta / np.pi:.6f})")
     print(f"Critical beta from theory: beta_c ≈ {beta_c:.3f}")
 
     for ib, beta in enumerate(betas):
         print(f"\n######## beta = {beta:.3f} ########")
 
-        # Below critical beta: no memory expected
         if beta <= beta_c:
             print(f"Skipping beta={beta:.3f} since no memory is expected.")
-            mf_alpha_c[itheta, ib] = 0
+            mf_alpha_c[itheta, ib] = np.nan
             if RUN_MICRO:
-                micro_alpha_c[itheta, ib] = 0
+                micro_alpha_c_runs[itheta, ib, :] = 0.0
+                micro_alpha_c_mean[itheta, ib] = 0.0
+                micro_alpha_c_err[itheta, ib] = 0.0
             continue
 
+        # -------------------------
         # Mean-field bisection
+        # -------------------------
         mf_ac = bisection_alpha_c(
             beta,
             m_func=lambda b, a, theta=theta: mf_m_norm(theta, b, a, K=K, overwrite=overwrite_mf),
             fraction=mf_fraction,
             m_kwargs={},
-            enable_skip=False,  # MF: no skipping needed
+            enable_skip=False,
         )
         mf_alpha_c[itheta, ib] = mf_ac
 
-        # Microscopic bisection (optionally skipped far from MF estimate)
+        # -------------------------
+        # Microscopic bisection: one run per seed
+        # -------------------------
         if RUN_MICRO:
-            micro_alpha_c[itheta, ib] = bisection_alpha_c(
-                beta,
-                m_func=lambda b, a, theta=theta: micro_m_norm(
-                    theta, b, a, n_reps=n_reps, K=K, overwrite=overwrite_micro
-                ),
-                fraction=micro_fraction,
-                m_kwargs={},
-                alpha_c_hint=mf_ac,               # MF critical point guides skipping
-                skip_rel=SKIP_REL_AROUND_CRIT,    # relative band width around hint
-                enable_skip=True,                 # enable skipping for micro
+            for k in range(n_reps):
+                seed_k = seed + 1000 * k
+                print(f"\n---- MICRO seed {seed_k} ----")
+
+                ac_k = bisection_alpha_c(
+                    beta,
+                    m_func=lambda b, a, theta=theta, seed_k=seed_k: micro_m_norm_single_seed(
+                        theta, b, a, seed_micro=seed_k, K=K, overwrite=overwrite_micro
+                    ),
+                    fraction=micro_fraction,
+                    m_kwargs={},
+                    alpha_c_hint=mf_ac,
+                    skip_rel=SKIP_REL_AROUND_CRIT,
+                    enable_skip=True,
+                )
+                micro_alpha_c_runs[itheta, ib, k] = ac_k
+
+            vals = micro_alpha_c_runs[itheta, ib, :]
+            micro_alpha_c_mean[itheta, ib] = finite_mean(vals)
+            micro_alpha_c_err[itheta, ib] = compute_errorbar(
+                vals,
+                mode=micro_err_mode,
+                conf_level=micro_ci_level,
             )
+
 
 # =============================================================================
 # Plot
@@ -481,39 +560,49 @@ plt.rc("font", size=18, family="serif", serif=["latin modern roman"])
 plt.rc("legend", fontsize=14)
 plt.rc("text.latex", preamble=r"\usepackage{amsmath,bm,newtxmath}")
 
-markers = ["o", "s", "d", "^", "v", "p", "*", "x"]
+markers = ["s", "d", "^", "v", "p", "*", "x", "o"]
 markersize = 4
-colors = plt.cm.inferno(np.linspace(0.0, 0.8, len(thetas)))
+cmap = plt.get_cmap("inferno")
+colors = cmap(np.linspace(0.0, 0.8, len(thetas)))
+
+micro_err_label = errorbar_mode_label(micro_err_mode, micro_ci_level)
 
 plt.figure()
+
 for itheta, theta in enumerate(thetas):
-    # Recompute beta_c and grids (kept as in original code)
     beta_c = (
         (-(1 - Delta) * np.cos(theta) + np.sqrt((1 - Delta) ** 2 * np.cos(theta) ** 2 + Delta * (2 - Delta)))
         / Delta
     )
     beta_cs[itheta] = beta_c
 
-    betas = beta_c / u_grid
+    Ts = 1.0 / beta_max + (1.0 / beta_c - 1.0 / beta_max) * np.arange(Nbeta + 1) / Nbeta
+    betas = 1 / Ts[::-1]
     betas_all[itheta, :] = betas
-
     Ts = 1.0 / betas_all[itheta, :]
+
+    # MF curve
     plt.plot(
         mf_alpha_c[itheta, :],
         Ts,
         "-" + markers[itheta % len(markers)],
         color=colors[itheta],
         markersize=markersize,
-        label=rf"$\theta={theta/np.pi:.2f}\pi$",
+        label=rf"$\theta={theta/np.pi:.2f}\pi$ MF",
     )
 
+    # Micro mean + horizontal error bars in alpha_c
     if RUN_MICRO:
-        plt.plot(
-            micro_alpha_c[itheta, :],
+        plt.errorbar(
+            micro_alpha_c_mean[itheta, :],
             Ts,
-            "--" + markers[itheta % len(markers)],
+            xerr=micro_alpha_c_err[itheta, :],
+            fmt="o",
             color=colors[itheta],
             markersize=markersize,
+            capsize=3,
+            alpha=0.5,
+            label=rf"$\theta={theta/np.pi:.2f}\pi$ micro ({micro_err_label})",
         )
 
 plt.ylabel(r"$T$", rotation=0, labelpad=10)
@@ -521,6 +610,6 @@ plt.xlabel(r"$\alpha_c(\beta)$")
 plt.axis([0, None, 0, None])
 plt.legend(ncol=1, loc="upper right")
 plt.tight_layout()
+os.makedirs("img", exist_ok=True)
 plt.savefig("img/alpha_c_vs_beta_bisection_multi_theta.pdf", bbox_inches="tight")
-
 plt.show()

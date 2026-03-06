@@ -111,7 +111,7 @@ def _blockdiag_from_eigen_angles(L: int, eigen_angles: np.ndarray, dtype=float) 
     D = np.eye(L, dtype=dtype)
     for k, th in enumerate(eigen_angles):
         a = 2 * k
-        D[a : a + 2, a : a + 2] = rotation_matrix_2d(th, dtype=dtype)
+        D[a : a + 2, a : a + 2] = rotation_matrix_2D(th, dtype=dtype)
     return D
 
 

@@ -474,9 +474,9 @@ class MeanFieldHopfield:
 
 
 if __name__ == "__main__":
-    alpha = 0.01
+    alpha = 0.056
     theta = 0.25 * np.pi
-    beta = 1 / 0.4
+    beta = 1 / 0.04
     A0 = rotation_matrix_2D(theta)
 
     # mf = MeanFieldHopfield(L=2, Delta=0.1, A0=A0, alpha=alpha, T=1000, beta=beta, device=torch.device("cpu"))

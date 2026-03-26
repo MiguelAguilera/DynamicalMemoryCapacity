@@ -169,8 +169,8 @@ class MeanFieldHopfield:
         # Time-time matrices used in the extended mean-field bookkeeping
         # ---------------------------------------------------------------------
         self.varrho_mat = torch.zeros((self.T, self.T), device=self.device, dtype=self.dtype)
-        self.q_mat = torch.zeros((self.T, self.T), device=self.device, dtype=self.dtype)
-        self.R_mat = torch.zeros((self.T, self.T), device=self.device, dtype=self.dtype)
+        self.q_mat = torch.eye(self.T, device=self.device, dtype=self.dtype)
+        self.R_mat = torch.eye(self.T, device=self.device, dtype=self.dtype)
 
         # "tt": correlations of tanh fields t(t)t(tau) (the diagonal is t2)
         self.tt_mat = torch.eye(self.T, device=self.device, dtype=self.dtype) * 0

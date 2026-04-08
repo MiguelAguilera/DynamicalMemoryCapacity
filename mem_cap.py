@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import spin_simulation  # currently unused (kept to avoid any potential import-time side effects)
 
 from mfHopfield import MeanFieldHopfield
+from mfHopfieldMC import MeanFieldHopfieldMC
 from spin_simulation import run_spin_simulation
 from rotation_matrices import rotation_matrix_2D
 
@@ -22,6 +23,12 @@ except ImportError:
 # =============================================================================
 # Global parameters
 # =============================================================================
+
+# Eigenvalue mode: "uniform" (original) or "conjugate" (Au=A0, MF via MeanFieldHopfieldMC)
+EIGENVALUE_MODE = "conjugate"  # "uniform" or "conjugate"
+
+# MC samples for MeanFieldHopfieldMC (used only in conjugate mode)
+Nsamples = 5000
 
 # Alpha search interval
 alpha_min = 0.0
@@ -44,18 +51,26 @@ overwrite_micro = False
 # Model / simulation parameters
 Delta = 0.1
 T = 1000
+
+# Delta = 1.0
+# T = 100
+
 K = 50
 L = 2
 
 # Spin simulation settings
-N_spin = 10_000
+N_spin = 5_000
 
 thetas = np.pi * np.array([0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0])
+# thetas = np.pi * np.array([0.3, 0.25, 0.2, 0.15])
 
-thetas = np.pi * np.array([0.25])
+# thetas = np.pi * np.array([0.3, 0.25, 0.2, 0.15, 0.10, 0])
+# thetas = np.pi * np.array([0.0, 0.05 ])
+# thetas = np.pi * np.array([0.25, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0])
+thetas = np.pi * np.array([0.3])
 
 # Replicates for microscopic simulation
-n_reps = 5
+n_reps = 10
 
 # Random seeds (kept deterministic)
 seed = 0
@@ -71,7 +86,7 @@ max_bisect_iter = 10
 alpha_tol = 1e-4
 
 # Error bar choice: "std", "sem", or "ci95"
-micro_err_mode = "sem"
+micro_err_mode = "std"
 micro_ci_level = 0.95
 
 
@@ -102,12 +117,14 @@ def _cache_path(
     L: int,
     N_spin: int | None = None,
     seed_micro: int | None = None,
+    Nsamples: int | None = None,
 ) -> str:
     """
     Build a cache filename based on model/simulation parameters.
     MF and micro caches are stored in separate subfolders.
 
     For micro, cache is now PER SEED.
+    For mf_conjugate, Nsamples is included in the filename.
     """
     fname = (
         f"thetaPi={_theta_tag(theta)}"
@@ -115,10 +132,15 @@ def _cache_path(
         f"_T={T}_K={K}_L={L}"
     )
 
-    if kind == "micro":
+    if kind in ("micro", "micro_conjugate"):
         if N_spin is None or seed_micro is None:
-            raise ValueError("For kind='micro', N_spin and seed_micro must be provided")
+            raise ValueError(f"For kind='{kind}', N_spin and seed_micro must be provided")
         fname += f"_Nspin={N_spin}_seed={seed_micro}"
+
+    if kind == "mf_conjugate":
+        if Nsamples is None:
+            raise ValueError("For kind='mf_conjugate', Nsamples must be provided")
+        fname += f"_Nsamples={Nsamples}"
 
     fname += ".npz"
     return os.path.join(CACHE_ROOT, kind, fname)
@@ -157,6 +179,7 @@ def cached_m_norm(
     compute_fn,
     N_spin_cache: int | None = None,
     seed_micro_cache: int | None = None,
+    Nsamples_cache: int | None = None,
     overwrite: bool = False,
 ):
     """
@@ -168,6 +191,7 @@ def cached_m_norm(
         kind, theta, Delta, T, K, L,
         N_spin=N_spin_cache,
         seed_micro=seed_micro_cache,
+        Nsamples=Nsamples_cache,
     )
     cache = _load_cache(path)
     key = _make_key(beta, alpha)
@@ -338,6 +362,58 @@ def micro_m_norm_compute_single_seed(theta, beta, alpha, seed_micro: int, K: int
     return float(np.mean(Kmat) ** 0.5)
 
 
+def mf_m_norm_compute_conjugate(theta, beta, alpha, K: int = 10):
+    """
+    Run MeanFieldHopfieldMC in conjugate mode and return ||m|| averaged over last K steps.
+    """
+    A0 = rotation_matrix_2D(theta)
+
+    sim = MeanFieldHopfieldMC(
+        beta=float(beta),
+        alpha=float(alpha),
+        A0=A0,
+        T=T,
+        L=L,
+        Delta=Delta,
+        Nsamples=Nsamples,
+        mode="conjugate",
+        phi=theta,
+    )
+    sim.run()
+
+    m_hist_mf = sim.ms
+    m_last_mf = m_hist_mf[-K:, :]
+    Kdiag = torch.diag(m_last_mf @ m_last_mf.T)
+    return float(torch.mean(Kdiag).sqrt())
+
+
+def micro_m_norm_compute_single_seed_conjugate(theta, beta, alpha, seed_micro: int, K: int = 10):
+    """
+    Run one microscopic spin simulation with Au=A0 (conjugate eigenvalues) and return ||m||.
+    """
+    A0 = rotation_matrix_2D(theta)
+
+    out = run_spin_simulation(
+        N=N_spin,
+        T=T,
+        beta=float(beta),
+        alpha=float(alpha),
+        A0=A0,
+        Au=A0,
+        Delta=Delta,
+        seed=seed_micro,
+        m1_init=None,
+        plot=False,
+        mem=None,
+        verbose=False,
+    )
+
+    m_hist_micro = out["m_hist"]
+    m_last_micro = m_hist_micro[:L, -K:].T
+    Kmat = np.diag(m_last_micro @ m_last_micro.T)
+    return float(np.mean(Kmat) ** 0.5)
+
+
 # =============================================================================
 # Cached wrappers (bisection calls these)
 # =============================================================================
@@ -364,6 +440,35 @@ def micro_m_norm_single_seed(theta, beta, alpha, seed_micro: int, K: int = 10, o
         beta=beta,
         alpha=alpha,
         compute_fn=lambda b, a: micro_m_norm_compute_single_seed(theta, b, a, seed_micro=seed_micro, K=K),
+        N_spin_cache=N_spin,
+        seed_micro_cache=seed_micro,
+        overwrite=overwrite,
+    )
+
+
+def mf_m_norm_conjugate(theta, beta, alpha, K: int = 10, overwrite: bool = False):
+    """Cached mean-field ||m|| in conjugate mode (MeanFieldHopfieldMC)."""
+    return cached_m_norm(
+        kind="mf_conjugate",
+        theta=theta,
+        beta=beta,
+        alpha=alpha,
+        compute_fn=lambda b, a: mf_m_norm_compute_conjugate(theta, b, a, K=K),
+        N_spin_cache=None,
+        seed_micro_cache=None,
+        Nsamples_cache=Nsamples,
+        overwrite=overwrite,
+    )
+
+
+def micro_m_norm_single_seed_conjugate(theta, beta, alpha, seed_micro: int, K: int = 10, overwrite: bool = False):
+    """Cached microscopic ||m|| for a single seed in conjugate mode (Au=A0)."""
+    return cached_m_norm(
+        kind="micro_conjugate",
+        theta=theta,
+        beta=beta,
+        alpha=alpha,
+        compute_fn=lambda b, a: micro_m_norm_compute_single_seed_conjugate(theta, b, a, seed_micro=seed_micro, K=K),
         N_spin_cache=N_spin,
         seed_micro_cache=seed_micro,
         overwrite=overwrite,
@@ -476,7 +581,7 @@ else:
     micro_alpha_c_mean = None
     micro_alpha_c_err = None
 
-print("=== BISECTION SEARCH FOR ALPHA_c(beta) (MF" + (" + MICRO" if RUN_MICRO else "") + ") ===")
+print("=== BISECTION SEARCH FOR ALPHA_c(beta) (MF" + (" + MICRO" if RUN_MICRO else "") + f") [{EIGENVALUE_MODE} mode] ===")
 print(f"Cache policy: overwrite_mf={overwrite_mf}, overwrite_micro={overwrite_micro}")
 
 for itheta, theta in enumerate(thetas):
@@ -499,7 +604,7 @@ for itheta, theta in enumerate(thetas):
 
         if beta <= beta_c:
             print(f"Skipping beta={beta:.3f} since no memory is expected.")
-            mf_alpha_c[itheta, ib] = np.nan
+            mf_alpha_c[itheta, ib] = 0.0
             if RUN_MICRO:
                 micro_alpha_c_runs[itheta, ib, :] = 0.0
                 micro_alpha_c_mean[itheta, ib] = 0.0
@@ -509,13 +614,22 @@ for itheta, theta in enumerate(thetas):
         # -------------------------
         # Mean-field bisection
         # -------------------------
-        mf_ac = bisection_alpha_c(
-            beta,
-            m_func=lambda b, a, theta=theta: mf_m_norm(theta, b, a, K=K, overwrite=overwrite_mf),
-            fraction=mf_fraction,
-            m_kwargs={},
-            enable_skip=False,
-        )
+        if EIGENVALUE_MODE == "conjugate":
+            mf_ac = bisection_alpha_c(
+                beta,
+                m_func=lambda b, a, theta=theta: mf_m_norm_conjugate(theta, b, a, K=K, overwrite=overwrite_mf),
+                fraction=mf_fraction,
+                m_kwargs={},
+                enable_skip=False,
+            )
+        else:
+            mf_ac = bisection_alpha_c(
+                beta,
+                m_func=lambda b, a, theta=theta: mf_m_norm(theta, b, a, K=K, overwrite=overwrite_mf),
+                fraction=mf_fraction,
+                m_kwargs={},
+                enable_skip=False,
+            )
         mf_alpha_c[itheta, ib] = mf_ac
 
         # -------------------------
@@ -526,17 +640,30 @@ for itheta, theta in enumerate(thetas):
                 seed_k = seed + 1000 * k
                 print(f"\n---- MICRO seed {seed_k} ----")
 
-                ac_k = bisection_alpha_c(
-                    beta,
-                    m_func=lambda b, a, theta=theta, seed_k=seed_k: micro_m_norm_single_seed(
-                        theta, b, a, seed_micro=seed_k, K=K, overwrite=overwrite_micro
-                    ),
-                    fraction=micro_fraction,
-                    m_kwargs={},
-                    alpha_c_hint=mf_ac,
-                    skip_rel=SKIP_REL_AROUND_CRIT,
-                    enable_skip=True,
-                )
+                if EIGENVALUE_MODE == "conjugate":
+                    ac_k = bisection_alpha_c(
+                        beta,
+                        m_func=lambda b, a, theta=theta, seed_k=seed_k: micro_m_norm_single_seed_conjugate(
+                            theta, b, a, seed_micro=seed_k, K=K, overwrite=overwrite_micro
+                        ),
+                        fraction=micro_fraction,
+                        m_kwargs={},
+                        alpha_c_hint=mf_ac,
+                        skip_rel=SKIP_REL_AROUND_CRIT,
+                        enable_skip=True,
+                    )
+                else:
+                    ac_k = bisection_alpha_c(
+                        beta,
+                        m_func=lambda b, a, theta=theta, seed_k=seed_k: micro_m_norm_single_seed(
+                            theta, b, a, seed_micro=seed_k, K=K, overwrite=overwrite_micro
+                        ),
+                        fraction=micro_fraction,
+                        m_kwargs={},
+                        alpha_c_hint=mf_ac,
+                        skip_rel=SKIP_REL_AROUND_CRIT,
+                        enable_skip=True,
+                    )
                 micro_alpha_c_runs[itheta, ib, k] = ac_k
 
             vals = micro_alpha_c_runs[itheta, ib, :]
@@ -588,7 +715,7 @@ for itheta, theta in enumerate(thetas):
         "-" + markers[itheta % len(markers)],
         color=colors[itheta],
         markersize=markersize,
-        label=rf"$\theta={theta/np.pi:.2f}\pi$ MF",
+        label=rf"$\phi={theta/np.pi:.2f}\pi$",
     )
 
     # Micro mean + horizontal error bars in alpha_c
@@ -602,7 +729,7 @@ for itheta, theta in enumerate(thetas):
             markersize=markersize,
             capsize=3,
             alpha=0.5,
-            label=rf"$\theta={theta/np.pi:.2f}\pi$ micro ({micro_err_label})",
+            # label=rf"$\theta={theta/np.pi:.2f}\pi$ micro ({micro_err_label})",
         )
 
 plt.ylabel(r"$T$", rotation=0, labelpad=10)
@@ -611,5 +738,5 @@ plt.axis([0, None, 0, None])
 plt.legend(ncol=1, loc="upper right")
 plt.tight_layout()
 os.makedirs("img", exist_ok=True)
-plt.savefig("img/alpha_c_vs_beta_bisection_multi_theta.pdf", bbox_inches="tight")
+plt.savefig(f"img/alpha_c_vs_beta_bisection_multi_theta_{EIGENVALUE_MODE}.pdf", bbox_inches="tight")
 plt.show()

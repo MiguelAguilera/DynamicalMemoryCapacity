@@ -1,6 +1,8 @@
 import itertools
 
 import numpy as np
+import os
+os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 import torch
 from matplotlib import pyplot as plt
 
@@ -19,6 +21,25 @@ plt.rc("text", usetex=True)
 plt.rc("font", size=22, family="serif", serif=["latin modern roman"])
 plt.rc("legend", fontsize=20)
 plt.rc("text.latex", preamble=r"\usepackage{amsmath,bm}")
+
+
+def _window_size(Delta: float, eps: float, T: int) -> int:
+    """
+    Single-sided memory window W such that (1-Delta)^W < eps.
+ 
+    Since R = sum_n varrho^n q (varrho^T)^n, the contribution of q at lag k
+    on one side and lag l on the other is suppressed by (1-Delta)^(k+l).
+    We truncate each side independently at W, i.e. we require
+    (1-Delta)^W < eps, giving W = ceil(log(eps)/log(1-Delta)).
+ 
+    Special case: eps=0 disables truncation entirely, setting W=T (full history).
+    """
+    if eps == 0:
+        return T
+    if Delta >= 1.0:
+        return 1
+    return int(np.ceil(np.log(eps) / 2 / np.log(1.0 - Delta)))  # the factor of 2 accounts for the two-sided suppression in R's series expansion
+
 
 
 class MeanFieldHopfield:
@@ -48,6 +69,7 @@ class MeanFieldHopfield:
         Nint: int = 10000,
         Nint2: int = 100,
         zmax: float = 6.0,
+        eps_max: float = 1E-12, # controls memory window size via _window_size()
         device: torch.device | None = None,
         dtype: torch.dtype = torch.float32,
     ):
@@ -62,6 +84,7 @@ class MeanFieldHopfield:
         self.beta = beta
         self.alpha = alpha
         self.T = T
+        self.Tmem = _window_size(Delta, eps=eps_max, T=T)  # memory window for varrho recursion
         self.Delta = Delta
         self.zmax = zmax
         self.dtype = dtype
@@ -189,6 +212,8 @@ class MeanFieldHopfield:
         beta = self.beta
         Delta = self.Delta
 
+        t0 = max(0, t + 1 - self.Tmem)
+
         # ---------------------------------------------------------------------
         # Effective field for each configuration
         #   g[cfg] = (S @ A)[cfg, :] dot m
@@ -250,14 +275,18 @@ class MeanFieldHopfield:
         # ---------------------------------------------------------------------
         # Update varrho(t, tau) matrix (discrete-time recursion)
         # ---------------------------------------------------------------------
-        self.varrho_mat[t + 1, t] = self.varrhos[t + 1] * Delta
-        self.varrho_mat[t + 1, :t] = self.varrho_mat[t, :t] * (1 - Delta)
+        self.varrho_mat[t+1, t]    = self.varrhos[t+1] * Delta
+        self.varrho_mat[t+1, t0:t] = self.varrho_mat[t, t0:t] * (1 - Delta)
+        # entries before t0 stay zero (never written, never read)
+        # self.varrho_mat[t + 1, t] = self.varrhos[t + 1] * Delta
+        # self.varrho_mat[t + 1, :t] = self.varrho_mat[t, :t] * (1 - Delta)
 
         # ---------------------------------------------------------------------
         # Build tt correlations: tt_mat[t+1, s+1] ~ <tanh(h_t) tanh(h_s)>
         # ---------------------------------------------------------------------
         gt = beta * (self.SA @ self.ms[t, :])          # [2^M]
-        gs = beta * (self.SA @ self.ms[:t, :].T).T     # [t, 2^M]
+        # gs = beta * (self.SA @ self.ms[:t, :].T).T     # [t, 2^M]
+        gs = beta * (self.SA @ self.ms[t0:t, :].T).T   # was [:t], now [t0:t]
 
         if self.alpha == 0:
             # Deterministic: just product of tanh values
@@ -266,8 +295,10 @@ class MeanFieldHopfield:
             # Gaussian-correlated fields:
             #   var1  = Var(h_t), var2 = Var(h_s), cov12 = Cov(h_t, h_s)
             var1 = (beta**2) * self.alpha * self.R_mat[t, t]  # scalar
-            var2 = (beta**2) * self.alpha * torch.diagonal(self.R_mat[:t, :t])  # [t]
-            cov12 = (beta**2) * self.alpha * self.R_mat[t, :t]  # [t]
+            # var2 = (beta**2) * self.alpha * torch.diagonal(self.R_mat[:t, :t])  # [t]
+            # cov12 = (beta**2) * self.alpha * self.R_mat[t, :t]  # [t]
+            var2  = (beta**2) * self.alpha * torch.diagonal(self.R_mat[t0:t, t0:t])
+            cov12 = (beta**2) * self.alpha * self.R_mat[t, t0:t]   # was [:t], now [t0:t]
 
             tt_all = gaussian_expect_2d(
                 gt.unsqueeze(0),          # [1, 2^M] broadcast over t
@@ -287,8 +318,10 @@ class MeanFieldHopfield:
         tt_mean = tt_all.mean(dim=1)  # average over configurations -> [t]
 
         # Store symmetric entries (note the +1 offset in storage indices)
-        self.tt_mat[t + 1, 1 : t + 1] = tt_mean
-        self.tt_mat[1 : t + 1, t + 1] = tt_mean
+        self.tt_mat[t+1, t0+1 : t+1] = tt_mean
+        self.tt_mat[t0+1 : t+1, t+1] = tt_mean
+        # self.tt_mat[t + 1, 1 : t + 1] = tt_mean
+        # self.tt_mat[1 : t + 1, t + 1] = tt_mean
 
         # Diagonal: <tanh^2> = t2
         self.tt_mat[t + 1, t + 1] = self.t2s[t + 1]
@@ -296,16 +329,26 @@ class MeanFieldHopfield:
         # ---------------------------------------------------------------------
         # Update tx and q matrices
         # ---------------------------------------------------------------------
-        self.tx_mat[t + 1, 0] = self.tt_mat[t + 1, 0]  # depends on x_0 convention
+        self.tx_mat[t+1, t0] = self.tt_mat[t+1, t0]   # seed at left edge of window
 
-        for s in range(0, t + 1):
-            self.tx_mat[t + 1, s + 1] = (1 - Delta) * self.tx_mat[t + 1, s] + Delta * self.tt_mat[t + 1, s + 1]
-            self.tx_mat[s + 1, t + 1] = (1 - Delta) * self.tx_mat[s + 1, t] + Delta * self.tt_mat[s + 1, t + 1]
+        for s in range(t0, t+1):                        # was range(0, t+1)
+            self.tx_mat[t+1, s+1] = (1-Delta)*self.tx_mat[t+1, s] + Delta*self.tt_mat[t+1, s+1]
+            self.tx_mat[s+1, t+1] = (1-Delta)*self.tx_mat[s+1, t] + Delta*self.tt_mat[s+1, t+1]
 
-            self.q_mat[t + 1, s + 1] = (1 - Delta) * self.q_mat[t, s + 1] + Delta * self.tx_mat[t + 1, s + 1]
-            self.q_mat[s + 1, t + 1] = self.q_mat[t + 1, s + 1]
-
+            self.q_mat[t+1, s+1]  = (1-Delta)*self.q_mat[t, s+1]  + Delta*self.tx_mat[t+1, s+1]
+            self.q_mat[s+1, t+1]  = self.q_mat[t+1, s+1]
         self.q_mat[t + 1, t + 1] = 1.0
+        
+        # self.tx_mat[t + 1, 0] = self.tt_mat[t + 1, 0]  # depends on x_0 convention
+
+        # for s in range(0, t + 1):
+        #     self.tx_mat[t + 1, s + 1] = (1 - Delta) * self.tx_mat[t + 1, s] + Delta * self.tt_mat[t + 1, s + 1]
+        #     self.tx_mat[s + 1, t + 1] = (1 - Delta) * self.tx_mat[s + 1, t] + Delta * self.tt_mat[s + 1, t + 1]
+
+        #     self.q_mat[t + 1, s + 1] = (1 - Delta) * self.q_mat[t, s + 1] + Delta * self.tx_mat[t + 1, s + 1]
+        #     self.q_mat[s + 1, t + 1] = self.q_mat[t + 1, s + 1]
+
+        # self.q_mat[t + 1, t + 1] = 1.0
 
         # The xt recursion is intentionally disabled
         # self.xt_mat[0, t+1] = self.tt_mat[0, t+1]
@@ -316,19 +359,32 @@ class MeanFieldHopfield:
         # ---------------------------------------------------------------------
         # Update R on the (t+2)x(t+2) prefix (kept identical algebra/order)
         # ---------------------------------------------------------------------
-        Rt = self.R_mat[: t + 1, : t + 1]
-        R_ = self.varrho_mat[: t + 1, : t + 1]
-        c = self.varrho_mat[t + 1, : t + 1]
-        u = self.q_mat[: t + 1, t + 1]
-        qtt = self.q_mat[t + 1, t + 1]
+        Rt = self.R_mat[t0:t+1, t0:t+1]
+        R_ = self.varrho_mat[t0:t+1, t0:t+1]
+        c  = self.varrho_mat[t+1, t0:t+1]
+        u  = self.q_mat[t0:t+1, t+1]
 
-        x = Rt @ c
-        r = u + R_ @ x
-        rtt = qtt + c @ x
+        x   = Rt @ c
+        r   = u + R_ @ x
+        rtt = self.q_mat[t+1, t+1] + c @ x
 
-        self.R_mat[: t + 1, t + 1] = r
-        self.R_mat[t + 1, : t + 1] = r
-        self.R_mat[t + 1, t + 1] = rtt
+        self.R_mat[t0:t+1, t+1] = r
+        self.R_mat[t+1, t0:t+1] = r
+        self.R_mat[t+1, t+1]    = rtt
+
+        # Rt = self.R_mat[: t + 1, : t + 1]
+        # R_ = self.varrho_mat[: t + 1, : t + 1]
+        # c = self.varrho_mat[t + 1, : t + 1]
+        # u = self.q_mat[: t + 1, t + 1]
+        # qtt = self.q_mat[t + 1, t + 1]
+
+        # x = Rt @ c
+        # r = u + R_ @ x
+        # rtt = qtt + c @ x
+
+        # self.R_mat[: t + 1, t + 1] = r
+        # self.R_mat[t + 1, : t + 1] = r
+        # self.R_mat[t + 1, t + 1] = rtt
 
     @torch.no_grad()
     def run(self) -> None:
@@ -477,10 +533,21 @@ if __name__ == "__main__":
     alpha = 0.056
     theta = 0.25 * np.pi
     beta = 1 / 0.04
+    T=1000
     A0 = rotation_matrix_2D(theta)
+    L=2
+    # mf = MeanFieldHopfield(L=L, Delta=0.1, A0=A0, alpha=alpha, T=T, beta=beta)
+        
+    L=4
+    eigen_angles = np.array([0.22819907, 1.73024939]) * np.pi
+    plane_angles = np.array([0.23693737, 1.29573937]) * np.pi
+    beta = 14.7329
+    alpha = 0.018
+    T=10000
 
-    # mf = MeanFieldHopfield(L=2, Delta=0.1, A0=A0, alpha=alpha, T=1000, beta=beta, device=torch.device("cpu"))
-    mf = MeanFieldHopfield(L=2, Delta=0.1, A0=A0, alpha=alpha, T=1000, beta=beta)
+    A0 = soL_from_eigen_angles(L=L, eigen_angles=eigen_angles, plane_angles=plane_angles)
+    mf = MeanFieldHopfield(L=L, Delta=0.1, A0=A0, alpha=alpha, T=T, beta=beta)
+
 
     print(mf.A)
     mf.run()

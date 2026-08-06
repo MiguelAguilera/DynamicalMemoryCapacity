@@ -143,8 +143,8 @@ class MeanFieldHopfieldMC:
 
         # order parameters
         if self.m_init is not None:
-            if isinstance(m_init, torch.Tensor):
-                self.m = m_init.clone().to(device=self.device, dtype=dt)
+            if isinstance(self.m_init, torch.Tensor):
+                self.m = self.m_init.clone().to(device=self.device, dtype=dt)
             else:
                 self.m = torch.from_numpy(np.asarray(m_init)).to(
                     device=self.device, dtype=dt)
@@ -190,7 +190,7 @@ class MeanFieldHopfieldMC:
 
         # ----- conjugate-mode complex matrices: one (S_k, G_k) per angle ------
         if self.mode == "conjugate":
-            cdtype = torch.complex64
+            cdtype = torch.complex128
             self.S_mats = []
             self.G_mats = []
             for phi_k in self.phis:
@@ -205,6 +205,8 @@ class MeanFieldHopfieldMC:
                 self.K_mat[0, 0] = float(np.mean([np.cos(p) for p in self.phis]))
 
         self.C_accum = torch.zeros((n_cfg, Ns), device=dev, dtype=torch.float16)
+        self.C_accum_prev = torch.zeros((n_cfg, Ns), device=dev, dtype=torch.float16)   # add
+        self._skip_c_accum_once = False 
         self.D_cache = torch.zeros((n_cfg, Ns, T), device=dev, dtype=torch.float16)
 
     # --------------------------------------------------------------------- #
@@ -261,7 +263,7 @@ class MeanFieldHopfieldMC:
 
     def _update_G_K_conjugate(self, t: int) -> None:
         """Update all G_k matrices and set K = (1/n_pairs) Re[Σ_k G_k]."""
-        cdtype = torch.complex64
+        cdtype = torch.complex128
         n = t + 1
         c = self.varrho_mat[n, :n].to(cdtype)
 
@@ -285,16 +287,16 @@ class MeanFieldHopfieldMC:
 
     def _update_S_R_conjugate(self, t: int) -> None:
         """Update all S_k matrices and set R = (1/n_pairs) Re[Σ_k S_k]."""
-        cdtype = torch.complex64
+        cdtype = torch.complex128
         n    = t + 1
         c    = self.varrho_mat[n, :n].to(cdtype)
         rho0 = self.varrho_mat[:n, :n].to(cdtype)
         eye  = torch.eye(n, device=self.device, dtype=cdtype)
 
+        REG = 1e-8
+
         for k, phi_k in enumerate(self.phis):
-            ephi  = torch.exp(
-                torch.tensor(1j * phi_k, dtype=torch.complex128)
-            ).to(cdtype)
+            ephi  = torch.exp(torch.tensor(1j * phi_k, dtype=torch.complex128)).to(cdtype)
             ephic = ephi.conj()
             S0    = self.S_mats[k][:n, :n]
             cS0   = c @ S0
@@ -302,8 +304,14 @@ class MeanFieldHopfieldMC:
             rhs = self.q_mat[n, :n].to(cdtype) + ephi * cS0 - cS0 @ rho0.T
             LHS = eye - ephic * rho0
 
+            diag_min = torch.diag(LHS).abs().min().item()
+            if diag_min < 1e-3:
+                print(f"  [S/R solve] t={t} phi_idx={k}  min|diag(LHS)|={diag_min:.2e}"
+                    f"  (near-marginal; regularization active)")
+
+            LHS_reg = LHS + REG * eye
             s_new = torch.linalg.solve_triangular(
-                LHS, rhs.unsqueeze(1), upper=False
+                LHS_reg, rhs.unsqueeze(1), upper=False
             ).squeeze(1)
 
             s_diag = (self.q_mat[n, n].item()
@@ -317,7 +325,8 @@ class MeanFieldHopfieldMC:
         # Accumulate Re[S_k] in-place to avoid allocating a temporary complex tensor
         self.R_mat[:n+1, :n+1].zero_()
         for k in range(self.n_pairs):
-            self.R_mat[:n+1, :n+1].add_(self.S_mats[k][:n+1, :n+1].real)
+            self.R_mat[:n+1, :n+1].add_(self.S_mats[k][:n+1, :n+1].real.to(self.dtype)
+)
         self.R_mat[:n+1, :n+1].div_(self.n_pairs)
 
     # --------------------------------------------------------------------- #
@@ -408,7 +417,12 @@ class MeanFieldHopfieldMC:
         #     )
         # self.varrho_mat[t+1, t] = Delta * beta * (1 - self.tanh_h_samples[:, :, t]**2).mean()
 
-        if t == 0:
+
+        self.C_accum_prev = self.C_accum.clone()
+        if self._skip_c_accum_once:
+            self._skip_c_accum_once = False
+            self.C_accum[:] = (1 - Delta) * self.C_accum_prev + Delta * self.tanh_h_samples[:, :, t]
+        elif t == 0:
             self.C_accum[:] = Delta * self.tanh_h_samples[:, :, 0]
         else:
             self.C_accum[:] = (1 - Delta) * self.C_accum + Delta * self.tanh_h_samples[:, :, t]
@@ -770,113 +784,113 @@ if __name__ == "__main__":
 
     mf.plot()
 
-# ---- Cumulative sum of |varrho| along columns ----------------------------
-    varrho_np = mf.varrho_mat.cpu().numpy()
-    T_plot = mf.T
+# # ---- Cumulative sum of |varrho| along columns ----------------------------
+#     varrho_np = mf.varrho_mat.cpu().numpy()
+#     T_plot = mf.T
 
-    # Pick representative columns 
-    col_indices = np.linspace(T_plot // 10, T_plot - 2, 20, dtype=int)
+#     # Pick representative columns 
+#     col_indices = np.linspace(T_plot // 10, T_plot - 2, 20, dtype=int)
 
-    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+#     fig, axes = plt.subplots(2, 1, figsize=(12, 8))
 
-    ax = axes[0]
-    for ci in col_indices:
-        col = varrho_np[ci+1:, ci]  # varrho_{ci+1, ci}, varrho_{ci+2, ci}, ...
-        cumsum = np.cumsum(col)      # from diagonal outward (already in order)
-        taus = np.arange(len(cumsum))
-        ax.plot(taus, cumsum, lw=0.8, alpha=0.7, label=f's={ci}')
-        # budget line d_s / Delta
-        d_s = varrho_np[ci + 1, ci]
-        ax.axhline(d_s / Delta, color=ax.get_lines()[-1].get_color(),
-                   ls='--', lw=0.5, alpha=0.5)
-    ax.set_xlabel(r'lag $\tau$ (from diagonal outward)')
-    ax.set_ylabel(r'$\sum_{\tau^\prime=0}^{\tau} \varrho_{s+\tau^\prime+1,\,s}$')
-    ax.set_title(r'Cumulative $\varrho$ column sum vs lag (dashed = $d_s / \Delta$)')
-    ax.legend(fontsize=8, ncol=2)
+#     ax = axes[0]
+#     for ci in col_indices:
+#         col = varrho_np[ci+1:, ci]  # varrho_{ci+1, ci}, varrho_{ci+2, ci}, ...
+#         cumsum = np.cumsum(col)      # from diagonal outward (already in order)
+#         taus = np.arange(len(cumsum))
+#         ax.plot(taus, cumsum, lw=0.8, alpha=0.7, label=f's={ci}')
+#         # budget line d_s / Delta
+#         d_s = varrho_np[ci + 1, ci]
+#         ax.axhline(d_s / Delta, color=ax.get_lines()[-1].get_color(),
+#                    ls='--', lw=0.5, alpha=0.5)
+#     ax.set_xlabel(r'lag $\tau$ (from diagonal outward)')
+#     ax.set_ylabel(r'$\sum_{\tau^\prime=0}^{\tau} \varrho_{s+\tau^\prime+1,\,s}$')
+#     ax.set_title(r'Cumulative $\varrho$ column sum vs lag (dashed = $d_s / \Delta$)')
+#     ax.legend(fontsize=8, ncol=2)
 
-    # Normalised version: cumsum / (d_s / Delta)
-    ax = axes[1]
-    for ci in col_indices:
-        col = varrho_np[ci+1:, ci]
-        cumsum = np.cumsum(col)
-        d_s = varrho_np[ci + 1, ci]
-        budget = d_s / Delta
-        if abs(budget) > 1e-10:
-            ax.plot(np.arange(len(cumsum)), cumsum / budget,
-                    lw=0.8, alpha=0.7, label=f's={ci}')
-    ax.axhline(1.0, color='k', ls='--', lw=1, label=r'budget $d_s/\Delta$')
-    ax.set_xlabel(r'lag $\tau$ (from diagonal outward)')
-    ax.set_ylabel(r'fraction of $d_s / \Delta$ budget')
-    ax.set_title(r'Normalised cumulative column sum')
-    ax.legend(fontsize=8, ncol=2)
+#     # Normalised version: cumsum / (d_s / Delta)
+#     ax = axes[1]
+#     for ci in col_indices:
+#         col = varrho_np[ci+1:, ci]
+#         cumsum = np.cumsum(col)
+#         d_s = varrho_np[ci + 1, ci]
+#         budget = d_s / Delta
+#         if abs(budget) > 1e-10:
+#             ax.plot(np.arange(len(cumsum)), cumsum / budget,
+#                     lw=0.8, alpha=0.7, label=f's={ci}')
+#     ax.axhline(1.0, color='k', ls='--', lw=1, label=r'budget $d_s/\Delta$')
+#     ax.set_xlabel(r'lag $\tau$ (from diagonal outward)')
+#     ax.set_ylabel(r'fraction of $d_s / \Delta$ budget')
+#     ax.set_title(r'Normalised cumulative column sum')
+#     ax.legend(fontsize=8, ncol=2)
 
-    fig.suptitle(
-        rf'Column $\ell^1$-norm accumulation: $\alpha={alpha}$, $\beta={beta}$',
-        fontsize=14,
-    )
-    fig.tight_layout()
+#     fig.suptitle(
+#         rf'Column $\ell^1$-norm accumulation: $\alpha={alpha}$, $\beta={beta}$',
+#         fontsize=14,
+#     )
+#     fig.tight_layout()
 
 
-    # ---- Cumulative sum of varrho along columns: mean & median ---------------
-    varrho_np = mf.varrho_mat.cpu().numpy()
-    T_plot = mf.T
-    Delta = mf.Delta
+    # # ---- Cumulative sum of varrho along columns: mean & median ---------------
+    # varrho_np = mf.varrho_mat.cpu().numpy()
+    # T_plot = mf.T
+    # Delta = mf.Delta
 
-    # Use columns from second quarter — past transient but with enough runway
-    col_start = T_plot // 4
-    col_end = T_plot // 2
-    col_indices = np.arange(col_start, col_end)
-    max_lag = T_plot - col_end - 1  # all columns have at least this many entries
+    # # Use columns from second quarter — past transient but with enough runway
+    # col_start = T_plot // 4
+    # col_end = T_plot // 2
+    # col_indices = np.arange(col_start, col_end)
+    # max_lag = T_plot - col_end - 1  # all columns have at least this many entries
 
-    cumsums = []
-    cumsums_norm = []
-    for ci in col_indices:
-        col = varrho_np[ci+1:ci+1+max_lag, ci]
-        cs = np.cumsum(col)
-        d_s = varrho_np[ci + 1, ci]
-        budget = d_s / Delta
-        cumsums.append(cs)
-        if abs(budget) > 1e-12:
-            cumsums_norm.append(cs / budget)
+    # cumsums = []
+    # cumsums_norm = []
+    # for ci in col_indices:
+    #     col = varrho_np[ci+1:ci+1+max_lag, ci]
+    #     cs = np.cumsum(col)
+    #     d_s = varrho_np[ci + 1, ci]
+    #     budget = d_s / Delta
+    #     cumsums.append(cs)
+    #     if abs(budget) > 1e-12:
+    #         cumsums_norm.append(cs / budget)
 
-    cumsums = np.array(cumsums)
-    cumsums_norm = np.array(cumsums_norm)
+    # cumsums = np.array(cumsums)
+    # cumsums_norm = np.array(cumsums_norm)
 
-    taus = np.arange(max_lag)
+    # taus = np.arange(max_lag)
 
-    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    # fig, axes = plt.subplots(2, 1, figsize=(12, 8))
 
-    ax = axes[0]
-    mean_cs = cumsums.mean(axis=0)
-    std_cs = cumsums.std(axis=0)
-    median_cs = np.median(cumsums, axis=0)
-    ax.plot(taus, mean_cs, '-', color='C0', lw=1.5, label='mean')
-    ax.fill_between(taus, mean_cs - std_cs, mean_cs + std_cs, color='C0', alpha=0.2)
-    ax.plot(taus, median_cs, '-', color='C1', lw=1.5, label='median')
-    d_vals = np.array([varrho_np[ci+1, ci] for ci in col_indices])
-    ax.axhline(np.mean(d_vals) / Delta, color='k', ls='--', lw=1, label=r'mean $d_s/\Delta$')
-    ax.axhline(np.median(d_vals) / Delta, color='k', ls=':', lw=1, label=r'median $d_s/\Delta$')
-    ax.set_xlabel(r'lag $\tau$')
-    ax.set_ylabel(r'$\sum_{\tau^\prime=0}^{\tau} \varrho_{s+\tau^\prime+1,\,s}$')
-    ax.set_title(r'Cumulative column sum (aggregated over columns)')
-    ax.legend(fontsize=10)
+    # ax = axes[0]
+    # mean_cs = cumsums.mean(axis=0)
+    # std_cs = cumsums.std(axis=0)
+    # median_cs = np.median(cumsums, axis=0)
+    # ax.plot(taus, mean_cs, '-', color='C0', lw=1.5, label='mean')
+    # ax.fill_between(taus, mean_cs - std_cs, mean_cs + std_cs, color='C0', alpha=0.2)
+    # ax.plot(taus, median_cs, '-', color='C1', lw=1.5, label='median')
+    # d_vals = np.array([varrho_np[ci+1, ci] for ci in col_indices])
+    # ax.axhline(np.mean(d_vals) / Delta, color='k', ls='--', lw=1, label=r'mean $d_s/\Delta$')
+    # ax.axhline(np.median(d_vals) / Delta, color='k', ls=':', lw=1, label=r'median $d_s/\Delta$')
+    # ax.set_xlabel(r'lag $\tau$')
+    # ax.set_ylabel(r'$\sum_{\tau^\prime=0}^{\tau} \varrho_{s+\tau^\prime+1,\,s}$')
+    # ax.set_title(r'Cumulative column sum (aggregated over columns)')
+    # ax.legend(fontsize=10)
 
-    ax = axes[1]
-    mean_norm = cumsums_norm.mean(axis=0)
-    std_norm = cumsums_norm.std(axis=0)
-    median_norm = np.median(cumsums_norm, axis=0)
-    ax.plot(taus, mean_norm, '-', color='C0', lw=1.5, label='mean')
-    ax.fill_between(taus, mean_norm - std_norm, mean_norm + std_norm, color='C0', alpha=0.2)
-    ax.plot(taus, median_norm, '-', color='C1', lw=1.5, label='median')
-    ax.axhline(1.0, color='k', ls='--', lw=1, label=r'budget $d_s/\Delta$')
-    ax.set_xlabel(r'lag $\tau$')
-    ax.set_ylabel(r'fraction of $d_s / \Delta$ budget')
-    ax.set_title(r'Normalised cumulative column sum (aggregated)')
-    ax.legend(fontsize=10)
+    # ax = axes[1]
+    # mean_norm = cumsums_norm.mean(axis=0)
+    # std_norm = cumsums_norm.std(axis=0)
+    # median_norm = np.median(cumsums_norm, axis=0)
+    # ax.plot(taus, mean_norm, '-', color='C0', lw=1.5, label='mean')
+    # ax.fill_between(taus, mean_norm - std_norm, mean_norm + std_norm, color='C0', alpha=0.2)
+    # ax.plot(taus, median_norm, '-', color='C1', lw=1.5, label='median')
+    # ax.axhline(1.0, color='k', ls='--', lw=1, label=r'budget $d_s/\Delta$')
+    # ax.set_xlabel(r'lag $\tau$')
+    # ax.set_ylabel(r'fraction of $d_s / \Delta$ budget')
+    # ax.set_title(r'Normalised cumulative column sum (aggregated)')
+    # ax.legend(fontsize=10)
 
-    fig.suptitle(
-        rf'Column cumsum statistics: $\alpha={alpha}$, $\beta={beta}$',
-        fontsize=14,
-    )
-    fig.tight_layout()
-    plt.show()
+    # fig.suptitle(
+    #     rf'Column cumsum statistics: $\alpha={alpha}$, $\beta={beta}$',
+    #     fontsize=14,
+    # )
+    # fig.tight_layout()
+    # plt.show()

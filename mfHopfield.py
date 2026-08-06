@@ -114,8 +114,8 @@ class MeanFieldHopfield:
 
         # ---------------------------------------------------------------------
         # Precompute Gaussian integration grids
-        #   1D grid: used for E_z[phi(mu + sqrt(var)*z)]
-        #   2D grid: used for E_{u,v}[phi1(...)phi2(...)] with covariance
+        #   1D grid: used for E_z[F(mu + sqrt(var)*z)]
+        #   2D grid: used for E_{u,v}[F1(...)F2(...)] with covariance
         # ---------------------------------------------------------------------
         self.z, self.w, self.dz = make_gaussian_grid(
             Nint=Nint, zmax=self.zmax, device=self.device, dtype=self.dtype
@@ -236,7 +236,7 @@ class MeanFieldHopfield:
             m1 = gaussian_expect(
                 beta * g,
                 beta**2 * var,
-                phi=torch.tanh,
+                F=torch.tanh,
                 z=self.z,
                 w=self.w,
                 dz=self.dz,
@@ -246,7 +246,7 @@ class MeanFieldHopfield:
             m2 = gaussian_expect(
                 beta * g,
                 beta**2 * var,
-                phi=lambda x: torch.tanh(x) ** 2,
+                F=lambda x: torch.tanh(x) ** 2,
                 z=self.z,
                 w=self.w,
                 dz=self.dz,
@@ -531,10 +531,10 @@ class MeanFieldHopfield:
 
 if __name__ == "__main__":
     alpha = 0.056
-    theta = 0.25 * np.pi
+    phi = 0.25 * np.pi
     beta = 1 / 0.04
     T=1000
-    A0 = rotation_matrix_2D(theta)
+    A0 = rotation_matrix_2D(phi)
     L=2
     # mf = MeanFieldHopfield(L=L, Delta=0.1, A0=A0, alpha=alpha, T=T, beta=beta)
         
@@ -542,7 +542,7 @@ if __name__ == "__main__":
     eigen_angles = np.array([0.22819907, 1.73024939]) * np.pi
     plane_angles = np.array([0.23693737, 1.29573937]) * np.pi
     beta = 14.7329
-    alpha = 0.018
+    alpha = 0.005
     T=10000
 
     A0 = soL_from_eigen_angles(L=L, eigen_angles=eigen_angles, plane_angles=plane_angles)

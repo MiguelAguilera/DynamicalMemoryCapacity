@@ -4,8 +4,8 @@ Gaussian_integration.py
 
 Small torch utilities for 1D and 2D Gaussian expectations on a uniform grid.
 
-- 1D:  E[phi(g + z)] where z ~ N(0, var)
-- 2D:  E[phi1(g1 + z1) * phi2(g2 + z2)] where (z1,z2) ~ N(0, Σ)
+- 1D:  E[F(g + z)] where z ~ N(0, var)
+- 2D:  E[F1(g1 + z1) * F2(g2 + z2)] where (z1,z2) ~ N(0, Σ)
 
 """
 
@@ -115,7 +115,7 @@ def make_gaussian_grid_2d(
 def gaussian_expect(
     g_vec: torch.Tensor,
     var: torch.Tensor | float,
-    phi: Callable[[torch.Tensor], torch.Tensor],
+    F: Callable[[torch.Tensor], torch.Tensor],
     *,
     z: torch.Tensor,
     w: torch.Tensor,
@@ -123,7 +123,7 @@ def gaussian_expect(
     eps: float = 1e-12,
 ) -> torch.Tensor:
     """
-    Approximate E[ phi(g + sqrt(var) * Z) ] with Z ~ N(0,1) via uniform quadrature.
+    Approximate E[ F(g + sqrt(var) * Z) ] with Z ~ N(0,1) via uniform quadrature.
 
     Parameters
     ----------
@@ -131,7 +131,7 @@ def gaussian_expect(
         Mean term "g" (any shape). In your mean-field code this is typically [2^M].
     var:
         Variance term (scalar or tensor broadcastable to g_vec).
-    phi:
+    F:
         Nonlinearity to apply (e.g. torch.tanh).
     z, w, dz:
         Precomputed 1D grid from make_gaussian_grid.
@@ -163,7 +163,7 @@ def gaussian_expect(
     S = s.unsqueeze(0)
 
     arg = G + S * Z_base
-    out = torch.sum(W_base * phi(arg), dim=0) * dz
+    out = torch.sum(W_base * F(arg), dim=0) * dz
     return out
 
 
@@ -177,8 +177,8 @@ def gaussian_expect_2d(
     var1: torch.Tensor | float,
     var2: torch.Tensor | float,
     cov12: torch.Tensor | float,
-    phi1: Callable[[torch.Tensor], torch.Tensor],
-    phi2: Callable[[torch.Tensor], torch.Tensor],
+    F1: Callable[[torch.Tensor], torch.Tensor],
+    F2: Callable[[torch.Tensor], torch.Tensor],
     *,
     u: torch.Tensor,
     v: torch.Tensor,
@@ -189,7 +189,7 @@ def gaussian_expect_2d(
     clamp_invalid: bool = True,
 ) -> torch.Tensor:
     """
-    Approximate E[ phi1(g1 + z1) * phi2(g2 + z2) ] where (z1,z2) is jointly Gaussian:
+    Approximate E[ F1(g1 + z1) * F2(g2 + z2) ] where (z1,z2) is jointly Gaussian:
 
         Var(z1) = var1
         Var(z2) = var2
@@ -260,6 +260,6 @@ def gaussian_expect_2d(
     x1 = G1 + z1
     x2 = G2 + z2
 
-    integrand = phi1(x1) * phi2(x2)          # [Nu, Nv, ...]
+    integrand = F1(x1) * F2(x2)          # [Nu, Nv, ...]
     out = torch.sum(W * integrand, dim=(0, 1)) * (du * dv)
     return out

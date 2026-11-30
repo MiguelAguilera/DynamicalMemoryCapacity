@@ -67,6 +67,12 @@ Long computations are cached and reused on re-runs:
 
 Delete the corresponding cache folders to recompute from scratch.
 
+## Acknowledgements
+
+The code was written by the authors. Claude Code (Anthropic) was used to help
+reorganise the original code into this repository (file layout, command-line
+options, documentation and comments).
+
 ## License
 
 See `LICENSE`.

@@ -381,7 +381,19 @@ class MeanFieldHopfield:
         # --- D (tx_mat) and q recursions ---
         #   D_{t,s} = (1 - Δ) D_{t,s-1} + Δ <tanh(β h_t) tanh(β h_{s-1})>
         #   q_{t+1,s} = (1 - Δ) q_{t,s} + Δ D_{t,s},   q_{t,t} = 1
-        self.tx_mat[t+1, t0] = self.tt_mat[t+1, t0]   # Seed at the left edge of the window
+        if t0 == 0:
+            # Initial-spin column s = 0. The initial spins have conditional
+            # mean <x_0>_σ = σ·m_0 (consistent with m_0 = 2^{-M} Σ_σ σ <x_0>_σ
+            # and with the micro simulation, which starts at s = ξ^1) and are
+            # independent of the noise z, so
+            #   D_{t,0} = 2^{-M} Σ_σ (σ·m_0) <tanh(β h_t^σ)>_z,
+            #   q_{t+1,0} = (1 - Δ) q_{t,0} + Δ D_{t,0}.
+            mu0 = (self.S @ self.ms[0, :]).clamp(-1.0, 1.0)   # <x_0>_σ, [2^M]
+            self.tx_mat[t+1, 0] = torch.mean(mu0 * m1)
+            self.q_mat[t+1, 0] = (1-Delta)*self.q_mat[t, 0] + Delta*self.tx_mat[t+1, 0]
+            self.q_mat[0, t+1] = self.q_mat[t+1, 0]
+        else:
+            self.tx_mat[t+1, t0] = self.tt_mat[t+1, t0]   # Seed at the left edge of the window
 
         for s in range(t0, t+1):                        # Window only (full history: range(0, t+1))
             self.tx_mat[t+1, s+1] = (1-Delta)*self.tx_mat[t+1, s] + Delta*self.tt_mat[t+1, s+1]

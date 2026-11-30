@@ -284,12 +284,18 @@ class MeanFieldHopfieldMC:
         self._extend_cholesky(0)
         self._compute_z(0)
 
-        # Spin samples x_t ∈ {±1} (x_0 uniformly random), update gates τ_t,
-        # and tanh(β h_t) for every sample.
+        # Spin samples x_t ∈ {±1}, update gates τ_t, and tanh(β h_t) for
+        # every sample.
+        #
+        # Initial spins are drawn consistently with the initial overlaps:
+        # ⟨x_0⟩_σ = σ·m_0, so that 2^{-M} Σ_σ σ ⟨x_0⟩_σ = m_0 (exact whenever
+        # ||m_0||_1 <= 1; otherwise the mean is clipped to [-1, 1]). For the
+        # default m_0 = (1, 0, ..., 0) this gives x_0 = σ_1 deterministically,
+        # matching the microscopic simulation, which starts at s = ξ^1.
         self.x_samples = torch.zeros((n_cfg, Ns, T), device=dev, dtype=torch.int8)
-        self.x_samples[:, :, 0] = 2.0 * torch.bernoulli(
-            0.5 * torch.ones(n_cfg, Ns, device=dev, dtype=torch.int8)
-        ) - 1.0
+        mu0 = (self.S @ self.m).clamp(-1.0, 1.0)                 # ⟨x_0⟩_σ, [2^M]
+        p_plus = (0.5 * (1.0 + mu0)).float().unsqueeze(1).expand(n_cfg, Ns)
+        self.x_samples[:, :, 0] = (2.0 * torch.bernoulli(p_plus) - 1.0).to(torch.int8)
         self.tau_samples   = torch.zeros((n_cfg, Ns, T), device=dev, dtype=torch.int8)
         self.tanh_h_samples = torch.zeros((n_cfg, Ns, T), device=dev, dtype=torch.float32)
 

@@ -45,6 +45,10 @@ Usage
     python memory_capacity.py                   # Fig. 1b (isotropic, default)
     python memory_capacity.py --mode coherent   # Fig. 1a
     python memory_capacity.py --help            # all options (sizes, ranges, ...)
+
+    Subsets are selected with lists (omitted = all), e.g.
+    python memory_capacity.py --kind micro --thetas 0.05 --seeds 0 1000
+    python memory_capacity.py --kind micro --thetas 0.05 --seeds 0 --check-only
     (run from the repository root)
 
 Outputs
@@ -56,16 +60,33 @@ Outputs
 
 import argparse
 import os
+import sys
 from statistics import NormalDist
 
 import numpy as np
-import torch
-import matplotlib.pyplot as plt
 
-from core.meanfield_isotropic import MeanFieldHopfield
-from core.meanfield_montecarlo import MeanFieldHopfieldMC
 from core.spin_simulation import run_spin_simulation
 from core.rotation_matrices import rotation_matrix_2D
+
+# torch is needed by the mean-field solvers only. The microscopic simulation is
+# numpy/numba, so a microscopic-only run (e.g. a cluster job with --kind micro)
+# works without it.
+try:
+    import torch
+    from core.meanfield_isotropic import MeanFieldHopfield
+    from core.meanfield_montecarlo import MeanFieldHopfieldMC
+    HAVE_TORCH = True
+except ImportError:
+    torch = None
+    HAVE_TORCH = False
+
+# matplotlib (and seaborn, for the style) are needed to draw the figure only.
+try:
+    import matplotlib.pyplot as plt
+    HAVE_MPL = True
+except ImportError:
+    plt = None
+    HAVE_MPL = False
 
 # SciPy is optional: it is only used for Student-t quantiles in "ci95" error bars.
 try:
@@ -74,14 +95,17 @@ try:
 except ImportError:
     HAVE_SCIPY = False
 
-import seaborn as sns
-
 # Plot style (LaTeX rendering; requires a working LaTeX installation)
-sns.set_style("white")
-plt.rc("text", usetex=True)
-plt.rc("font", size=18, family="serif", serif=["latin modern roman"])
-plt.rc("legend", fontsize=14)
-plt.rc("text.latex", preamble=r"\usepackage{amsmath,bm,newtxmath,newtxtext}")
+if HAVE_MPL:
+    try:
+        import seaborn as sns
+        sns.set_style("white")
+    except ImportError:
+        print("[memory_capacity] seaborn not installed; using the matplotlib default style")
+    plt.rc("text", usetex=True)
+    plt.rc("font", size=18, family="serif", serif=["latin modern roman"])
+    plt.rc("legend", fontsize=14)
+    plt.rc("text.latex", preamble=r"\usepackage{amsmath,bm,newtxmath,newtxtext}")
 
 
 # =============================================================================
@@ -131,7 +155,7 @@ N_spin = 500_000
 thetas = np.pi * np.array([0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0.0])
 
 # Replicates for MF MC (coherent mode only; ignored in isotropic mode)
-n_reps_mf = 5
+n_reps_mf = 10
 # Replicates for microscopic simulation
 n_reps = 10
 
@@ -139,7 +163,8 @@ fill_bars = False  # If True, show micro error bars as filled regions instead of
 
 # Random seeds (kept deterministic)
 seed = 0
-torch.manual_seed(seed)
+if HAVE_TORCH:
+    torch.manual_seed(seed)
 np.random.seed(seed)
 
 # Threshold fractions (relative to amplitude at alpha ~ 0)
@@ -169,12 +194,6 @@ mf_mc_ci_level = 0.95
 # Process thetas from largest alpha_c (phi = 0) to smallest and seed the first
 # point of each curve (beta_max) with the bound of the previous theta at beta_max.
 USE_THETA_CARRY = True
-
-# Optional, non-rigorous: also infer outcomes outside a band around the MF
-# alpha_c when bisecting the micro runs (the old enable_skip trick).
-# Off by default so micro results match the plain bisection.
-USE_MF_HINT_SKIP = False
-MF_HINT_BAND = 0.05
 
 # Simulation counters, per kind: number of real simulations and sum of alpha
 # (sum of alpha is a rough cost proxy, since micro cost grows with P = alpha N)
@@ -226,26 +245,6 @@ def inherited_bound(prev_his):
     return float(max(prev_his))
 
 
-def hint_bounds(hint):
-    """Return (stable, unstable) bounds from the MF alpha_c hint.
-
-    Non-rigorous and off by default (USE_MF_HINT_SKIP); returns (None, None)
-    when disabled or when the hint is missing/non-finite.
-    """
-    if (not USE_MF_HINT_SKIP) or hint is None or (not np.isfinite(hint)):
-        return None, None
-    return max(hint - MF_HINT_BAND, alpha_min), hint + MF_HINT_BAND
-
-
-def _min_bound(a, b):
-    """Return the tighter (smaller) of two optional bounds; None means no bound."""
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return min(a, b)
-
-
 # =============================================================================
 # Simple disk cache (MF / micro kept separate)
 # =============================================================================
@@ -254,6 +253,10 @@ def _min_bound(a, b):
 # {"beta=...|alpha=..." -> ||m||} dictionary.
 CACHE_ROOT = "cache"  # Folder created automatically
 KEY_DECIMALS = 10
+
+# --check-only: replay the bisection from the cache and stop at the first
+# missing entry instead of computing it (set from the command line).
+CHECK_ONLY = False
 
 
 def _tag_float(x: float, nd: int = 10) -> str:
@@ -321,11 +324,18 @@ def _load_cache(path: str) -> dict[str, float]:
 
 
 def _save_cache(path: str, d: dict[str, float]) -> None:
-    """Write {key -> value} dict to npz cache file."""
+    """Write {key -> value} dict to npz cache file.
+
+    The file is written to a temporary name and then renamed, so a run that is
+    killed mid-write (e.g. a cluster job hitting its time limit) cannot leave a
+    truncated cache file behind.
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     keys = np.array(list(d.keys()), dtype=object)
     vals = np.array([d[k] for k in d.keys()], dtype=float)
-    np.savez(path, keys=keys, vals=vals)
+    tmp = f"{path}.tmp{os.getpid()}.npz"
+    np.savez(tmp, keys=keys, vals=vals)
+    os.replace(tmp, path)
 
 
 def _make_key(beta: float, alpha: float) -> str:
@@ -386,6 +396,13 @@ def cached_m_norm(
 
     if (not overwrite) and (key in cache):
         return cache[key]
+
+    if CHECK_ONLY:
+        # Replay mode: report the first entry this stream still needs and stop
+        # (exit code 2 = work left; read by slurm/submit_missing.sh).
+        print(f"[CACHE MISS {kind}] {path} | {key} | n={len(cache)}")
+        print("INCOMPLETE")
+        sys.exit(2)
 
     val = float(compute_fn(beta, alpha))
     _record_sim(kind, alpha, computed=True)
@@ -723,7 +740,6 @@ def bisection_alpha_c(
     beta,
     m_func,
     fraction,
-    known_stable=None,
     known_unstable=None,
     kind: str = "",
 ):
@@ -733,8 +749,7 @@ def bisection_alpha_c(
 
     Stage 1 is the plain dyadic bisection (max_bisect_iter steps), so all
     requested points coincide with the plain bisection and with the cache.
-    Outcomes implied by known bounds are inferred instead of simulated:
-        alpha <= known_stable    -> stable
+    Outcomes implied by the inherited bound are inferred instead of simulated:
         alpha >= known_unstable  -> unstable
 
     Stage 2 runs only if stage 1 found no stable point (alpha_c below the
@@ -752,8 +767,9 @@ def bisection_alpha_c(
         ``m_func(beta, alpha) -> ||m||``.
     fraction : float
         Retrieval threshold as a fraction of m(alpha_min).
-    known_stable, known_unstable : float or None
-        Bounds used to infer outcomes without simulating.
+    known_unstable : float or None
+        Upper bound inherited from the previous beta (or phi): larger alphas
+        are inferred unstable without simulating.
     kind : str
         Stream label, used for counters and messages.
 
@@ -791,9 +807,6 @@ def bisection_alpha_c(
     def is_stable(alpha):
         """Return True if retrieval survives at `alpha` (inferred from bounds when possible)."""
         if alpha <= alpha_min:
-            return True
-        if known_stable is not None and alpha <= known_stable:
-            print(f"  alpha={alpha:.6f}: inferred stable")
             return True
         if known_unstable is not None and alpha >= known_unstable:
             print(f"  alpha={alpha:.6f}: skipped, not simulated (assumed unstable: alpha >= {known_unstable:.6f}, already unstable at previous beta)")
@@ -856,11 +869,6 @@ def bisection_alpha_c(
             f"(hi={hi:.5e} >= bound={known_unstable:.5e}); "
             f"alpha_c is pinned at the previous beta's bracket"
         )
-    if known_stable is not None and lo <= known_stable and lo > alpha_min:
-        print(
-            f"[beta={beta:.3f}] WARNING ({kind}): lower hint bound active "
-            f"(lo={lo:.5e} <= {known_stable:.5e})"
-        )
 
     # --- Result ---
     if thr_invalid():
@@ -916,14 +924,23 @@ if __name__ == "__main__":
                         help="MF-MC replicates, coherent mode (default: %(default)s)")
     parser.add_argument("--N-spin", type=int, default=N_spin,
                         help="spins in the microscopic simulation (default: %(default)s)")
-    parser.add_argument("--n-reps", type=int, default=n_reps,
-                        help="microscopic replicates (default: %(default)s)")
-    parser.add_argument("--no-micro", action="store_true",
-                        help="skip the microscopic simulations")
+    parser.add_argument("--seeds", type=int, nargs="+", default=None, metavar="SEED",
+                        help="seeds of the microscopic replicates "
+                             f"(default: {n_reps} replicates, seeds 0 1000 ... {1000 * (n_reps - 1)})")
     parser.add_argument("--overwrite-mf", action="store_true",
                         help="recompute MF results even if cached")
     parser.add_argument("--overwrite-micro", action="store_true",
                         help="recompute microscopic results even if cached")
+
+    # What to run. Defaults = everything; give lists to run a subset, e.g. one
+    # cluster job per (phi, seed): --kind micro --thetas 0.05 --seeds 0
+    parser.add_argument("--kind", choices=("both", "mf", "micro"), default="both",
+                        help="mean-field ('mf'), microscopic ('micro') or both (default)")
+    parser.add_argument("--check-only", action="store_true",
+                        help="compute nothing: exit 0 if everything selected is already "
+                             "cached, else print the first missing entry and exit 2")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="stop after filling the cache, without plotting")
     args = parser.parse_args()
 
     EIGENVALUE_MODE = args.mode
@@ -939,10 +956,25 @@ if __name__ == "__main__":
     Nsamples = args.Nsamples
     n_reps_mf = args.n_reps_mf
     N_spin = args.N_spin
-    n_reps = args.n_reps
-    RUN_MICRO = RUN_MICRO and not args.no_micro
+    MICRO_SEEDS = (list(args.seeds) if args.seeds is not None
+                   else [seed + 1000 * k for k in range(n_reps)])
+    n_reps = len(MICRO_SEEDS)
     overwrite_mf = overwrite_mf or args.overwrite_mf
     overwrite_micro = overwrite_micro or args.overwrite_micro
+    CHECK_ONLY = args.check_only
+    NO_PLOT = args.no_plot or args.check_only
+    RUN_MF = args.kind in ("both", "mf")
+    RUN_MICRO = RUN_MICRO and args.kind in ("both", "micro")
+
+    if CHECK_ONLY and (overwrite_mf or overwrite_micro):
+        sys.exit("--check-only cannot be combined with --overwrite-mf / --overwrite-micro")
+    # Fail now rather than halfway through a job. A cached replay (--check-only)
+    # never calls the mean-field solvers, so it does not need torch.
+    if RUN_MF and (not HAVE_TORCH) and (not CHECK_ONLY):
+        sys.exit("the mean-field streams need pytorch: install it, or pass --kind micro "
+                 "(the microscopic simulation does not use torch)")
+    if (not NO_PLOT) and (not HAVE_MPL):
+        sys.exit("plotting needs matplotlib: install it, or pass --no-plot")
 
     # Result arrays, indexed [theta, beta] (and [.., replicate] for runs)
     mf_alpha_c = np.zeros((len(thetas), Nbeta + 1))
@@ -972,9 +1004,13 @@ if __name__ == "__main__":
 
     print("=== BISECTION SEARCH FOR ALPHA_c(beta) (MF" + (" + MICRO" if RUN_MICRO else "") + f") [{EIGENVALUE_MODE} mode] ===")
     print(f"Cache policy: overwrite_mf={overwrite_mf}, overwrite_micro={overwrite_micro}")
+    print(f"Cache root: {os.path.abspath(CACHE_ROOT)}")
     print(
-        f"Inherited bounds: downward beta sweep, max over seeds, theta carry={USE_THETA_CARRY}, "
-        f"MF hint skip={USE_MF_HINT_SKIP}"
+        f"Selection: kind={args.kind}, phi/pi={[round(t / np.pi, 4) for t in thetas]}, "
+        f"micro seeds={MICRO_SEEDS}, check_only={CHECK_ONLY}"
+    )
+    print(
+        f"Inherited bounds: downward beta sweep, max over seeds, theta carry={USE_THETA_CARRY}"
     )
     if RUN_MF_REPS:
         print(f"MF MC replicates: n_reps_mf={n_reps_mf}")
@@ -1039,7 +1075,10 @@ if __name__ == "__main__":
                 continue
 
             # --- Mean-field bisection ---
-            if RUN_MF_REPS:
+            if not RUN_MF:
+                mf_ac = np.nan
+
+            elif RUN_MF_REPS:
                 ku_mf = inherited_bound(mf_reps_his)
                 new_his = []
                 for k in range(n_reps_mf):
@@ -1079,25 +1118,22 @@ if __name__ == "__main__":
             # --- Microscopic bisection: one run per seed ---
             if RUN_MICRO:
                 micro_kind = "micro_coherent" if EIGENVALUE_MODE == "coherent" else "micro"
-                ks_hint, ku_hint = hint_bounds(mf_ac)
 
-                new_his = []
-                for k in range(n_reps):
+                new_his = list(micro_his)
+                for k, seed_k in enumerate(MICRO_SEEDS):
                     # Per-seed inherited bound: seed k inherits its OWN previous
                     # bracket, not the max across seeds
-                    ku_micro = _min_bound(inherited_bound([micro_his[k]]), ku_hint)
-                    seed_k = seed + 1000 * k
+                    ku_micro = inherited_bound([micro_his[k]])
                     print(f"\n---- MICRO seed {seed_k} (bound={ku_micro}) ----")
                     ac_k, _, hi_k = bisection_alpha_c(
                         beta,
                         m_func=make_micro_m_func(theta, seed_k),
                         fraction=micro_fraction,
-                        known_stable=ks_hint,
                         known_unstable=ku_micro,
                         kind=micro_kind,
                     )
                     micro_alpha_c_runs[itheta, ib, k] = ac_k
-                    new_his.append(hi_k)
+                    new_his[k] = hi_k
                 micro_his = new_his
 
                 vals = micro_alpha_c_runs[itheta, ib, :]
@@ -1121,6 +1157,13 @@ if __name__ == "__main__":
             f"{kind:>16s}: {st['n_req']:6d} requested (sum alpha = {st['alpha_req']:.3f}), "
             f"{st['n_comp']:6d} computed, not cached (sum alpha = {st['alpha_comp']:.3f})"
         )
+
+    if CHECK_ONLY:
+        print("COMPLETE: every entry needed by this stream is already cached")
+        sys.exit(0)
+    if NO_PLOT:
+        print("[memory_capacity] cache filled; plotting skipped (--no-plot)")
+        sys.exit(0)
 
 
     # =============================================================================

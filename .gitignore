@@ -5,3 +5,4 @@ cache/*
 !cache/ALPHAC_avg10.dat
 *.npz
 .claude/
+slurm/

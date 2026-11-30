@@ -37,14 +37,9 @@ Outputs
 import numpy as np
 from numba import njit, prange, uint64, float32, int64, boolean
 
-from matplotlib import pyplot as plt
-import torch
+# matplotlib is imported inside _plot_results only, so that the simulation
+# itself needs just numpy and numba (e.g. on cluster nodes).
 from core.rotation_matrices import rotation_matrix_2D, random_soL, soL_from_eigen_angles
-
-plt.rc('text', usetex=True)
-plt.rc('font', size=22, family='serif', serif=['latin modern roman'])
-plt.rc('legend', fontsize=20)
-plt.rc('text.latex', preamble=r'\usepackage{amsmath,bm}')
 
 DTYPE = np.float32
 FM = {'reassoc', 'nsz', 'contract'}  # Numba fastmath flags used by the kernels
@@ -762,6 +757,13 @@ def _mem_window_correlations(snext_mem, ms_mem, inds_mem,
 # =============================================================================
 def _plot_results(out, beta, alpha, Delta=1.0):
     """Show diagnostic plots of a `run_spin_simulation` output dictionary."""
+    from matplotlib import pyplot as plt
+
+    plt.rc('text', usetex=True)
+    plt.rc('font', size=22, family='serif', serif=['latin modern roman'])
+    plt.rc('legend', fontsize=20)
+    plt.rc('text.latex', preamble=r'\usepackage{amsmath,bm}')
+
     m_hist     = out["m_hist"]
     h_final    = out["h_final"]
     varrho     = out.get("varrho")

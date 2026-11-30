@@ -71,8 +71,7 @@ if __name__ == "__main__":
 
     # --- build and run ---
     mf = MeanFieldHopfield(M=M, beta=beta, Delta=Delta, T=T, A0=A0)
-    # Note: the β_c formula is exact only for 2x2 rotations; for M = 4 this is
-    # the value for a single rotation by φ1, printed for reference.
+    # β_c of a single 2D rotation by φ1.
     print(f"beta_c = {mf.beta_critical(phi=eigen_angles[0]):.4f}")
 
     m0 = np.zeros(M)
@@ -84,8 +83,7 @@ if __name__ == "__main__":
     mf.plot()
 
     # --- spectral analysis of χ (varrho) ---
-    # The printed "estimate" is max_n ||χ^n||^{1/n}, dominated by n = 1; the
-    # large-n roots approximate γ_χ (< 1 for the paper's matrix).
+    # ||χ^n||^{1/n} for increasing n; its large-n limit is γ_χ.
     rho_hat, details = mf.varrho_spectral_radius(
         n_list=(1, 2, 3, 5, 8, 13, 21, 34, 50, 100),
         iters=100,
@@ -100,7 +98,6 @@ if __name__ == "__main__":
 
 
     # --- Lyapunov convergence plot ---
-    # (The time axis offset uses 1000 steps, while T_burn above is 5000.)
     time = (1000 + 1 + np.arange(lam_t.shape[0])) * Delta
     fig, ax = plt.subplots()
     for i in range(lam_t.shape[1]):

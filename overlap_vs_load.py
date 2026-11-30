@@ -729,8 +729,8 @@ def compute_m_norm_coherent(alpha, seed_mf, ws_init=None, ws_mode="full", extrac
         t_start = 0
 
     with torch.no_grad():
-        # The first 10 new steps are run in a separate loop (a leftover hook for
-        # per-step diagnostics); the result is the same as a single loop.
+        # The first 10 new steps run in a separate loop; the result is the
+        # same as a single loop over all steps.
         n_diag = min(10, sim.T - 1 - t_start)
         for t in range(t_start, t_start + n_diag):
             sim.step(t)

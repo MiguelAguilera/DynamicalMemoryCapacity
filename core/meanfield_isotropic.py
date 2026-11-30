@@ -183,7 +183,7 @@ class MeanFieldHopfield:
         self.varrhos = None
         self.alpha1 = None
 
-        # Warning flag (currently unused, kept for compatibility).
+        # Warning flag (unused).
         self._rho_warning_printed = True
 
         # --- Gaussian integration grids ---
@@ -225,7 +225,7 @@ class MeanFieldHopfield:
                     )
                 ).to(device=self.device, dtype=self.dtype)
         else:
-            # Clone (torch) or convert (numpy-like) the user-provided A0.
+            # Clone (torch) or convert (numpy-like) the given A0.
             if isinstance(A0, torch.Tensor):
                 self.A = A0.clone().to(device=self.device, dtype=self.dtype)
             else:

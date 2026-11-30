@@ -26,11 +26,11 @@ Speed-ups relative to the plain bisection, all based on monotonicity:
    The bisection itself is unchanged: same dyadic midpoints, same final cell,
    so results and cache entries match the plain bisection when ||m|| is monotone.
 
-2. For stochastic streams (micro, MF-MC), the inherited bound is the MAX over
-   seeds of the previous upper bracket, so a single noisy seed cannot tighten
-   the bound for the others. A note is printed whenever an inferred bound
-   decides the final bracket. (In the current micro loop each seed inherits
-   its own previous bracket; see the comment there.)
+2. For the mean-field Monte Carlo replicates, the inherited bound is the MAX
+   over replicates of the previous upper bracket, so a single noisy replicate
+   cannot tighten the bound for the others. Each microscopic seed inherits its
+   own previous bracket. A note is printed whenever an inferred bound decides
+   the final bracket.
 
 3. Optional theta carry-over: thetas are processed from largest alpha_c (phi=0) to
    smallest, and the first point of each curve (beta_max, shared by all curves)

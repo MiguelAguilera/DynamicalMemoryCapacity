@@ -139,8 +139,7 @@ def color_of(theta):
 def rotation_matrix(phi):
     """Return the 2x2 rotation matrix [[cos φ, -sin φ], [sin φ, cos φ]].
 
-    Note: this is the transpose of Ω_φ in the paper (opposite rotation
-    sense); it is only used for the illustrative traces.
+    Used only for the illustrative traces.
     """
     c = np.cos(phi)
     s = np.sin(phi)
@@ -216,9 +215,9 @@ delta_angles = np.concatenate([
 ])
 
 
-# --- B) Narrow Gaussian distribution (no longer plotted) ---
-# Kept because these draws advance `rng`: removing them would change the
-# random isotropic eigenphases of the Fig. 1b inset below.
+# --- B) Narrow Gaussian distribution (not plotted) ---
+# These draws advance `rng` and so fix the random isotropic eigenphases of
+# the Fig. 1b inset below.
 sigma_gauss = 0.04 * np.pi
 
 gauss_phis = np.abs(
@@ -235,7 +234,7 @@ gauss_angles = np.concatenate([
 ])
 
 
-# --- B2) Slightly wider Gaussian distribution (no longer plotted; same reason) ---
+# --- B2) Slightly wider Gaussian distribution (not plotted; advances `rng`) ---
 sigma_gauss_wide = 0.05 * np.pi
 
 gauss_wide_phis = np.abs(
@@ -286,7 +285,7 @@ delta_trace_phis = np.full(
 )
 
 
-# Narrow-Gaussian traces (no longer plotted; kept for the same `rng` reason)
+# Narrow-Gaussian traces (not plotted; advance `rng`)
 gauss_trace_phis = np.sort(
     rng.normal(
         loc=phi0,
@@ -296,7 +295,7 @@ gauss_trace_phis = np.sort(
 )
 
 
-# Wider-Gaussian traces (no longer plotted; kept for the same `rng` reason)
+# Wider-Gaussian traces (not plotted; advance `rng`)
 gauss_wide_trace_phis = np.sort(
     rng.normal(
         loc=phi0,

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.vscode/
+cache/*
+!cache/ALPHAC_avg10.dat
+*.npz
+.claude/

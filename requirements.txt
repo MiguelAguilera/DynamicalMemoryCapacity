@@ -1,0 +1,15 @@
+# Versions this code is known to run on (Python 3.12.7). Newer or slightly
+# older versions usually work; numpy and numba are the pair to keep compatible.
+#
+#   pip install -r requirements.txt
+#
+# The PyPI torch wheel for Linux includes CUDA; for a CPU-only install use
+#   pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+
+numpy==2.4.6
+numba==0.64.0        # microscopic spin simulations (core/spin_simulation.py)
+torch==2.10.0        # mean-field solvers (core/meanfield_*.py); uses a CUDA GPU if available
+matplotlib==3.10.0   # figures (rendered with LaTeX: a TeX installation is needed to plot)
+seaborn==0.13.2      # figure style
+pandas==2.3.1        # partial_coherence.py (Fig. 3)
+scipy==1.18.0        # optional: Student-t error bars ("ci95") in memory_capacity.py

@@ -12,15 +12,17 @@ validate it, and generates all figures of the paper.
 
 ## Requirements
 
-Python ≥ 3.10 with
+Python ≥ 3.10 with numpy, numba, torch, matplotlib, seaborn, pandas and
+(optionally) scipy; `requirements.txt` lists versions known to work:
 
 ```
-numpy scipy torch numba matplotlib seaborn pandas
+pip install -r requirements.txt
 ```
 
-`torch` is used for the MF solvers and the microscopic simulations; a CUDA GPU
-is used automatically if available (otherwise CPU). The microscopic
-simulations at `N = 500,000` are computationally expensive.
+`torch` is used for the MF solvers, on a CUDA GPU if available (otherwise
+CPU); the microscopic simulations use `numba` on the CPU and are
+computationally expensive at `N = 500,000`. Figures are rendered with LaTeX,
+so plotting needs a TeX installation (`--no-plot` skips it where available).
 
 All scripts are run from the repository root (they use relative paths such as
 `img/` and `cache/`), e.g. `python memory_capacity.py`. Figures are written to `img/`.

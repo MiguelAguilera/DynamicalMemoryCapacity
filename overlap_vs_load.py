@@ -31,6 +31,7 @@ Usage
 -----
     python overlap_vs_load.py           # run from the repository root
     python overlap_vs_load.py --help    # all options (sizes, ranges, ...)
+    python overlap_vs_load.py --no-plot # fill the cache only (no LaTeX needed)
 
 Outputs
 -------
@@ -947,18 +948,29 @@ if __name__ == "__main__":
                         help="spins in the microscopic simulation (default: %(default)s)")
     parser.add_argument("--n-reps-micro", type=int, default=n_reps_micro,
                         help="microscopic replicates (default: %(default)s)")
-    parser.add_argument("--no-isotropic", action="store_true",
-                        help="skip the isotropic MF sweep")
-    parser.add_argument("--no-coherent", action="store_true",
-                        help="skip the coherent MF sweep")
-    parser.add_argument("--no-micro", action="store_true",
-                        help="skip the microscopic simulations")
+    parser.add_argument("--mode", nargs="+", choices=["isotropic", "coherent"],
+                        default=["isotropic", "coherent"],
+                        help="eigenphases of the disorder blocks, one or both "
+                             "(default: %(default)s)")
+    parser.add_argument("--kind", choices=("both", "mf", "micro"), default="both",
+                        help="mean-field ('mf'), microscopic ('micro') or both (default)")
+    parser.add_argument("--micro-seeds", type=int, nargs="+", metavar="SEED", default=None,
+                        help="seeds of the microscopic replicates (default: n-reps-micro "
+                             "replicates, seeds 0 1000 2000 ...); one seed = one alpha chain")
+    # Older spellings, kept working but hidden: --no-isotropic / --no-coherent
+    # (now --mode) and --no-micro (now --kind mf).
+    parser.add_argument("--no-isotropic", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--no-coherent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--no-micro", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cache-dir", default=CACHE_DIR,
                         help="cache directory (default: %(default)s)")
     parser.add_argument("--overwrite-mf", action="store_true",
                         help="recompute MF results even if cached")
     parser.add_argument("--overwrite-micro", action="store_true",
                         help="recompute microscopic results even if cached")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="stop after filling the cache, without plotting "
+                             "(e.g. on a cluster without LaTeX)")
     args = parser.parse_args()
 
     alpha_min = args.alpha_min
@@ -973,9 +985,13 @@ if __name__ == "__main__":
     n_reps_mf = args.n_reps_mf
     N_spin = args.N_spin
     n_reps_micro = args.n_reps_micro
-    RUN_ISOTROPIC = RUN_ISOTROPIC and not args.no_isotropic
-    RUN_COHERENT = RUN_COHERENT and not args.no_coherent
-    RUN_MICRO = RUN_MICRO and not args.no_micro
+    MICRO_SEEDS = (list(args.micro_seeds) if args.micro_seeds is not None
+                   else [seed_base + 1000 * k for k in range(n_reps_micro)])
+    n_reps_micro = len(MICRO_SEEDS)
+    RUN_MF = args.kind in ("both", "mf")
+    RUN_ISOTROPIC = RUN_ISOTROPIC and "isotropic" in args.mode and not args.no_isotropic
+    RUN_COHERENT = RUN_COHERENT and "coherent" in args.mode and not args.no_coherent
+    RUN_MICRO = RUN_MICRO and args.kind in ("both", "micro") and not args.no_micro
     CACHE_DIR = args.cache_dir
     overwrite_mf = overwrite_mf or args.overwrite_mf
     overwrite_micro = overwrite_micro or args.overwrite_micro
@@ -986,15 +1002,15 @@ if __name__ == "__main__":
     if plane_angles is not None:
         print(f"plane_angles / pi = {plane_angles / np.pi}")
     print(f"Eigenvalues of A0: {np.linalg.eigvals(A0)}")
-    print(f"Run isotropic MF: {RUN_ISOTROPIC}   |   Run coherent MF: {RUN_COHERENT}")
-    if RUN_COHERENT:
+    print(f"Run isotropic MF: {RUN_ISOTROPIC and RUN_MF}   |   Run coherent MF: {RUN_COHERENT and RUN_MF}")
+    if RUN_COHERENT and RUN_MF:
         phi_str = ", ".join(f"phi_{j+1}={eigen_angles[j]/np.pi:.4f}π"
                             for j in range(len(eigen_angles)))
         print(f"Coherent pairs:  {phi_str}")
         print(f"MF replicates: {n_reps_mf}, Nsamples: {Nsamples}, Tinit: {Tinit_coherent}",
               f"warm_start_mode: {'cold_every_alpha' if COLD_START_EVERY_ALPHA else WARM_START_MODE}")
     if RUN_MICRO:
-        print(f"Micro: N={N_spin}, replicates={n_reps_micro}")
+        print(f"Micro: N={N_spin}, seeds={MICRO_SEEDS}")
     print()
 
     # =========================================================================
@@ -1002,7 +1018,7 @@ if __name__ == "__main__":
     # =========================================================================
 
     m_isotropic_mean = None
-    if RUN_ISOTROPIC:
+    if RUN_ISOTROPIC and RUN_MF:
         m_isotropic = np.full(N_alpha, np.nan)
         if COLD_START_EVERY_ALPHA_ISOTROPIC:
             # Every alpha point fully independent: m=[1,0,0,0],
@@ -1041,7 +1057,7 @@ if __name__ == "__main__":
 
     m_coherent_mean = None
     m_coherent_err = None
-    if RUN_COHERENT:
+    if RUN_COHERENT and RUN_MF:
         m_conj_all = np.full((N_alpha, n_reps_mf), np.nan)
         if COLD_START_EVERY_ALPHA:
             # Every alpha point fully independent: m=[1,0,0,0], R/K/S/G/varrho
@@ -1116,14 +1132,12 @@ if __name__ == "__main__":
             # started from the final spin state of the previous alpha
             s_init_micro = {}  # seed_k -> s_last
             print(f"[MICRO {ev_mode}] Seeding replicates from alpha=0 ...")
-            for k in range(n_reps_micro):
-                seed_k = seed_base + 1000 * k
+            for seed_k in MICRO_SEEDS:
                 _, s_init_micro[seed_k] = cached_m_norm_micro(0.0, seed_k, ev_mode, s_init=None)
 
             for ia, alpha in enumerate(alphas):
                 print(f"\n[MICRO {ev_mode}] alpha = {alpha:.6f} ({ia+1}/{N_alpha})")
-                for k in range(n_reps_micro):
-                    seed_k = seed_base + 1000 * k
+                for k, seed_k in enumerate(MICRO_SEEDS):
                     val, s_init_micro[seed_k] = cached_m_norm_micro(
                         alpha, seed_k, ev_mode, s_init=s_init_micro[seed_k]
                     )
@@ -1138,6 +1152,10 @@ if __name__ == "__main__":
     # =========================================================================
     # Plot (Fig. 2b)
     # =========================================================================
+
+    if args.no_plot:
+        print("[overlap_vs_load] cache filled; plotting skipped (--no-plot)")
+        raise SystemExit(0)
 
     fig, ax = plt.subplots(figsize=(6, 3))
 

@@ -924,7 +924,8 @@ if __name__ == "__main__":
                         help="MF-MC replicates, coherent mode (default: %(default)s)")
     parser.add_argument("--N-spin", type=int, default=N_spin,
                         help="spins in the microscopic simulation (default: %(default)s)")
-    parser.add_argument("--seeds", type=int, nargs="+", default=None, metavar="SEED",
+    parser.add_argument("--micro-seeds", "--seeds", dest="seeds", type=int, nargs="+",
+                        default=None, metavar="SEED",
                         help="seeds of the microscopic replicates "
                              f"(default: {n_reps} replicates, seeds 0 1000 ... {1000 * (n_reps - 1)})")
     parser.add_argument("--overwrite-mf", action="store_true",

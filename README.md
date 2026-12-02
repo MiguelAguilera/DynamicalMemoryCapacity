@@ -12,8 +12,8 @@ validate it, and generates all figures of the paper.
 
 ## Requirements
 
-Python ≥ 3.10 with numpy, numba, torch, matplotlib, seaborn, pandas and
-(optionally) scipy; `requirements.txt` lists versions known to work:
+Python ≥ 3.10 with numpy, numba, torch, matplotlib, seaborn and (optionally)
+scipy; `requirements.txt` lists versions known to work:
 
 ```
 pip install -r requirements.txt
@@ -55,7 +55,7 @@ Library code imported by the figure scripts (as `from core.<module> import ...`)
 | Fig. 1 insets | `eigenvalue_insets.py` | → `img/Fig1a_eigenvalues.pdf`, `img/Fig1b_eigenvalues.pdf`. |
 | Fig. 2a | `chaotic_attractor.py` | Runs the `α = 0` dynamics of the 4×4 chaotic matrix (`eigen_angles = [0.22819907, 1.73024939]π`, `plane_angles = [0.23693737, 1.29573937]π`, `β = 14.7329`) → `img/Fig2a.pdf`; also prints the spectral radius of `χ` and the Lyapunov exponents. |
 | Fig. 2b | `overlap_vs_load.py` | Coherent and isotropic MF + micro sweeps over `α` → `img/Fig2b.pdf` (data in `img/Fig2b_data.npz`). |
-| Fig. 3 | `partial_coherence.py` | Plots precomputed `α_c(β, σ_φ, φ)` from `N = 50,000` simulations stored in `cache/ALPHAC_avg10.dat` and plots α_c/α^AGS(β) for every (β, φ) → `img/Fig3.pdf`. |
+| Fig. 3 | `partial_coherence.py` | Plots precomputed `α_c(β, σ_φ, φ)` from `N = 50,000` simulations stored in `cache/ALPHAC_avg10.dat` and plots α_c/α^AGS(β) for every (β, φ) → `img/Fig3.pdf`. The simulations themselves are run by `partial_coherence_sweep.py` (`--data <cache folder>` plots its results). |
 | Fig. 4 | `phase_diagram.py` | Phase diagram of the `α = 0` dynamics (`β_c`, `β*`, `β_χ`) → `img/Fig4.pdf`. |
 | End Matter (chaotic A) | `chaotic_attractor_search.py` | Island-model genetic algorithm searching SO(4) matrices with chaotic `α = 0` dynamics and `γ_χ < 1`. |
 

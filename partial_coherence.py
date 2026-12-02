@@ -4,9 +4,10 @@ partial_coherence.py -- Critical capacity vs. eigenphase spread (Fig. 3).
 Plots the critical load α_c(β, σ_φ, φ) of 2D limit cycles whose disorder
 eigenphases are drawn from a normal distribution centred at φ with standard
 deviation σ_φ, as estimated from microscopic simulations with N = 50,000
-spins (Fig. 3 of the paper, "Partial coherence"). The simulation results are
-precomputed and read from ``cache/ALPHAC_avg10.dat``; this script only
-loads, normalises and plots them.
+spins (Fig. 3 of the paper, "Partial coherence"). This script only loads,
+normalises and plots precomputed results: by default the paper data in
+``cache/ALPHAC_avg10.dat``, or, with ``--data <folder>``, the per-run .npz
+files written by ``partial_coherence_sweep.py`` (which runs the simulations).
 
 Capacities are normalised by the classical value α^AGS(β) = α_c(β, 0, 0)
 (φ = 0, σ_φ = 0), and one curve is drawn per (β, φ).
@@ -23,7 +24,8 @@ Data format (``ALPHAC_avg10.dat``), one line per (β, φ, σ_φ):
 
 Usage
 -----
-    python partial_coherence.py          # run from the repository root
+    python partial_coherence.py          # run from the repository root (paper data)
+    python partial_coherence.py --data cache/partial_coherence_micro/N50000_gamma0.1_Jii0
     python partial_coherence.py --help   # all options
 
 Outputs
@@ -32,12 +34,12 @@ Outputs
 """
 
 import argparse
+import glob
 import os
 import re
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import seaborn as sns
 
 # =============================================================================
@@ -71,7 +73,8 @@ def load_data_avgN(path):
     Columns on disk: ``beta theta sigma alphac1 ... alphacN alphac_avg
     alphac_std``. Only the N trial columns are used; N is auto-detected from
     the column count (total columns minus the 5 fixed columns beta, theta,
-    sigma, alphac_avg, alphac_std).
+    sigma, alphac_avg, alphac_std). Blank lines and lines starting with '#'
+    are skipped.
 
     Parameters
     ----------
@@ -80,13 +83,14 @@ def load_data_avgN(path):
 
     Returns
     -------
-    pandas.DataFrame
-        Long-format table with columns ``beta``, ``phi`` (radians),
-        ``sigma`` (= σ_φ) and ``alpha_c``, one row per trial.
+    dict of np.ndarray
+        Long-format table with keys ``beta``, ``phi`` (radians), ``sigma``
+        (= σ_φ) and ``alpha_c``, one entry per trial: all lines for trial 1
+        first, then all lines for trial 2, and so on.
     """
     with open(path) as f:
-        first_line = f.readline()
-    total_cols = len(first_line.split())
+        rows = [line.split() for line in f if line.strip() and not line.lstrip().startswith("#")]
+    total_cols = len(rows[0]) if rows else 0
     n_trials = total_cols - 5
     if n_trials < 1:
         raise ValueError(
@@ -95,27 +99,62 @@ def load_data_avgN(path):
             f"layout (expected at least 6)"
         )
 
-    trial_cols = [f"alphac{i + 1}" for i in range(n_trials)]
-    names = ["beta", "theta_raw", "sigma"] + trial_cols + ["alphac_avg", "alphac_std"]
-    df = pd.read_csv(path, sep=r"\s+", header=None, names=names, comment="#")
-    df["phi"] = df["theta_raw"].apply(parse_phi)
+    beta = np.array([float(r[0]) for r in rows])
+    phi = np.array([parse_phi(r[1]) for r in rows])
+    sigma = np.array([float(r[2]) for r in rows])
+    trials = np.array([[float(x) for x in r[3:3 + n_trials]] for r in rows])  # (lines, N)
 
-    # Expand the N trial columns into N long-format rows per original line,
-    # so that downstream averaging treats them as N repeated runs.
-    long_df = df.melt(
-        id_vars=["beta", "phi", "sigma"],
-        value_vars=trial_cols,
-        var_name="trial",
-        value_name="alpha_c",
-    )
-    return long_df[["beta", "phi", "sigma", "alpha_c"]].reset_index(drop=True)
+    # Expand the N trial columns into N entries per line, so that downstream
+    # averaging treats them as N repeated runs.
+    return {
+        "beta": np.tile(beta, n_trials),
+        "phi": np.tile(phi, n_trials),
+        "sigma": np.tile(sigma, n_trials),
+        "alpha_c": trials.T.ravel(),
+    }
+
+
+def load_sweep_cache(folder):
+    """Load the per-run .npz files written by partial_coherence_sweep.py.
+
+    Parameters
+    ----------
+    folder : str
+        Folder holding ``seed<k>/beta<..>_phi<..>pi_sigma<..>.npz`` files, e.g.
+        ``cache/partial_coherence_micro/N50000_gamma0.1_Jii0``.
+
+    Returns
+    -------
+    dict of np.ndarray
+        Same table as `load_data_avgN`: keys ``beta``, ``phi`` (radians),
+        ``sigma`` and ``alpha_c``, one entry per run.
+    """
+    files = sorted(glob.glob(os.path.join(folder, "seed*", "*.npz")))
+    if not files:
+        raise ValueError(f"load_sweep_cache: no seed*/*.npz files in {folder!r}")
+    cols = {"beta": [], "phi": [], "sigma": [], "alpha_c": []}
+    for path in files:
+        with np.load(path) as r:
+            for key, name in (("beta", "beta"), ("phi", "theta0"), ("sigma", "sigma"), ("alpha_c", "alpha_c")):
+                cols[key].append(float(r[name]))
+    return {k: np.array(v) for k, v in cols.items()}
+
+
+def load_data(path):
+    """Load α_c data from an AVG-N text file or from a partial_coherence_sweep.py cache folder."""
+    return load_sweep_cache(path) if os.path.isdir(path) else load_data_avgN(path)
+
+
+def select(d, mask):
+    """Return the entries of a table (dict of equal-length arrays) where `mask` is True."""
+    return {k: v[mask] for k, v in d.items()}
 
 
 # =============================================================================
 # Normalisation and error bars
 # =============================================================================
 
-def compute_alpha_ags(df):
+def compute_alpha_ags(d):
     """Compute the classical reference α^AGS(β) = α_c(β, φ=0, σ_φ=0).
 
     For each β, the reference is the mean α_c at φ = 0 and the smallest
@@ -123,29 +162,26 @@ def compute_alpha_ags(df):
 
     Returns
     -------
-    pandas.Series
-        α^AGS indexed by β.
+    dict
+        α^AGS for every β (float -> float).
 
     Raises
     ------
     ValueError
-        If some β has no φ = 0 rows.
+        If some β has no φ = 0 entries.
     """
-
-    def _ref(g):
-        phi0 = g[g["phi"] == 0]
-        if phi0.empty:
-            raise ValueError(
-                f"compute_alpha_ags: no phi=0 rows found for beta={g['beta'].iloc[0]}"
-            )
-        s0 = phi0["sigma"].min()
-        return phi0.loc[phi0["sigma"] == s0, "alpha_c"].mean()
-
-    return df.groupby("beta").apply(_ref, include_groups=False)
+    ref = {}
+    for b in np.unique(d["beta"]):
+        phi0 = (d["beta"] == b) & (d["phi"] == 0)
+        if not phi0.any():
+            raise ValueError(f"compute_alpha_ags: no phi=0 rows found for beta={b}")
+        s0 = d["sigma"][phi0].min()
+        ref[b] = d["alpha_c"][phi0 & (d["sigma"] == s0)].mean()
+    return ref
 
 
-def normalize_by_ags(df):
-    """Normalise every row by α^AGS(β).
+def normalize_by_ags(d):
+    """Normalise every entry by α^AGS(β).
 
     The reference does not change with φ: every φ curve for a given β is
     divided by the same φ = 0, σ_φ = 0 value, so φ = 0 is exactly 1 at
@@ -153,13 +189,34 @@ def normalize_by_ags(df):
 
     Returns
     -------
-    pandas.DataFrame
-        Copy of ``df`` with an added ``alpha_c_norm`` = α_c / α^AGS(β).
+    dict of np.ndarray
+        Copy of ``d`` with an added ``alpha_c_norm`` = α_c / α^AGS(β).
     """
-    df = df.copy()
-    ref = compute_alpha_ags(df)
-    df["alpha_c_norm"] = df.apply(lambda r: r["alpha_c"] / ref.loc[r["beta"]], axis=1)
-    return df
+    ref = compute_alpha_ags(d)
+    out = dict(d)
+    out["alpha_c_norm"] = d["alpha_c"] / np.array([ref[b] for b in d["beta"]])
+    return out
+
+
+def aggregate(d, y_col, err_mode="std"):
+    """Mean and error of ``y_col`` over repeated trials at each (β, φ, σ_φ).
+
+    Returns
+    -------
+    dict of np.ndarray
+        Keys ``beta``, ``phi``, ``sigma``, ``mean``, ``err``, one entry per
+        distinct (β, φ, σ_φ), sorted by β, then φ, then σ_φ.
+    """
+    order = np.lexsort((d["sigma"], d["phi"], d["beta"]))   # stable: trials keep their order
+    keys = np.stack([d["beta"], d["phi"], d["sigma"]], axis=1)[order]
+    vals = d[y_col][order]
+    starts = np.flatnonzero(np.r_[True, np.any(keys[1:] != keys[:-1], axis=1)])
+    groups = np.split(vals, starts[1:])
+    return {
+        "beta": keys[starts, 0], "phi": keys[starts, 1], "sigma": keys[starts, 2],
+        "mean": np.array([np.nanmean(g) for g in groups]),
+        "err": np.array([compute_errorbar(g, mode=err_mode) for g in groups]),
+    }
 
 
 def compute_errorbar(vals, mode="std"):
@@ -189,7 +246,7 @@ def compute_errorbar(vals, mode="std"):
 _MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*", "<", ">", "h", "p"]
 
 
-def plot_by_beta(df, out_path, y_col="alpha_c_norm",
+def plot_by_beta(d, out_path, y_col="alpha_c_norm",
                   y_label=r"$\alpha_c/\alpha_c^{\mathrm{AGS}}$",
                   err_mode="std"):
     """Plot one curve per (β, φ): colour encodes φ, marker shape encodes β.
@@ -203,8 +260,8 @@ def plot_by_beta(df, out_path, y_col="alpha_c_norm",
 
     Parameters
     ----------
-    df : pandas.DataFrame
-        Columns ``beta``, ``phi``, ``sigma`` and ``y_col``.
+    d : dict of np.ndarray
+        Table with keys ``beta``, ``phi``, ``sigma`` and ``y_col``.
     out_path : str
         Output file path.
     y_col : str
@@ -216,25 +273,19 @@ def plot_by_beta(df, out_path, y_col="alpha_c_norm",
     """
     fig, ax = plt.subplots(figsize=(6, 3))
 
-    phis = sorted(df["phi"].unique())
-    betas = sorted(df["beta"].unique())
+    phis = list(np.unique(d["phi"]))
+    betas = list(np.unique(d["beta"]))
     cmap = plt.get_cmap("inferno")
     phi_colors = dict(zip(phis, cmap(np.linspace(0.0, 0.8, len(phis)))[::-1]))
     beta_markers = dict(zip(betas, [_MARKERS[i % len(_MARKERS)] for i in range(len(betas))]))
 
     # Aggregate repeated trials at each (β, φ, σ_φ) into mean + error.
-    agg = (
-        df.groupby(["beta", "phi", "sigma"])[y_col]
-        .apply(lambda vals: pd.Series({
-            "mean": np.nanmean(vals),
-            "err": compute_errorbar(vals, mode=err_mode),
-        }))
-        .unstack()
-        .reset_index()
-    )
+    agg = aggregate(d, y_col, err_mode=err_mode)
 
-    for (beta, phi), sub in agg.groupby(["beta", "phi"]):
-        sub = sub.sort_values("sigma")
+    # One curve per (β, φ); agg is sorted by β, φ, σ_φ.
+    curve_keys = np.stack([agg["beta"], agg["phi"]], axis=1)
+    for beta, phi in np.unique(curve_keys, axis=0):
+        sub = select(agg, (agg["beta"] == beta) & (agg["phi"] == phi))
         color = phi_colors[phi]
         ax.plot(
             sub["sigma"], sub["mean"],
@@ -310,7 +361,10 @@ def main():
         description="Critical capacity vs. eigenphase spread (Fig. 3)."
     )
     parser.add_argument("--data", default=DATA_PATH,
-                        help="α_c data file in AVG-N format (default: %(default)s)")
+                        help="α_c data: an AVG-N text file, or a cache folder written by "
+                             "partial_coherence_sweep.py (default: %(default)s)")
+    parser.add_argument("--out", default=None,
+                        help="output figure (default: img/Fig3.pdf next to this script)")
     args = parser.parse_args()
 
     # --- output paths (img/ next to this script) ---
@@ -319,16 +373,14 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     # --- load data and restrict to 3 <= β <= 50, σ_φ <= 5 ---
-    df = load_data_avgN(args.data)
-    df = df[df["beta"] >= 3.0]
-    df = df[df["beta"] <= 50.0]
-    df = df[df["sigma"] <= 5.0]
+    d = load_data(args.data)
+    d = select(d, (d["beta"] >= 3.0) & (d["beta"] <= 50.0) & (d["sigma"] <= 5.0))
 
     # Fig. 3: keep φ <= 0.20π (φ = 0.25π, 0.30π sit in a qualitatively
     # different, much noisier regime close to the instability boundary) and
     # plot α_c / α^AGS(β) for every (β, φ).
-    df_fig3 = normalize_by_ags(df[df["phi"] <= 0.20 * np.pi])
-    plot_by_beta(df_fig3, os.path.join(out_dir, "Fig3.pdf"))
+    d_fig3 = normalize_by_ags(select(d, d["phi"] <= 0.20 * np.pi))
+    plot_by_beta(d_fig3, args.out or os.path.join(out_dir, "Fig3.pdf"))
 
     plt.show()
 

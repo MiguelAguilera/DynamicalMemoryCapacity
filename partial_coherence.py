@@ -114,14 +114,46 @@ def load_data_avgN(path):
     }
 
 
-def load_sweep_cache(folder):
+# Retrieval threshold on the target overlap (see `alpha_c_from_run`).
+M0_THRESHOLD = 0.1
+
+
+def alpha_c_from_run(r, m0_threshold=M0_THRESHOLD):
+    """Critical load of one run of partial_coherence_sweep.py.
+
+    A load counts as retrieved if the target block has the largest overlap at
+    its last step (FIN = 0, the rule the simulation stops on) AND its overlap
+    is still substantial, sqrt(<|m_0|^2>) >= m0_threshold (time average over
+    the measured steps of that load). alpha_c = 2 (p - 1) / N at the last load
+    before the first one that fails.
+
+    The overlap condition matters only in the symmetric case (phi = 0,
+    sigma_phi ~ 0): there, after the memory is lost, a leftover overlap of
+    ~0.06-0.15 with the target can still beat the chance overlaps of the other
+    blocks for many loads, so FIN = 0 alone overestimates alpha_c and makes it
+    noisy. Elsewhere the memory collapses abruptly and both rules agree.
+    m0_threshold = 0 reproduces the FIN = 0 rule (the stored ``alpha_c``).
+    """
+    p, fin, m0 = r["p"], r["FIN"], np.sqrt(r["m0_sq"])
+    ok = (fin == 0) & (m0 >= m0_threshold)
+    bad = np.flatnonzero(~ok)
+    last = (bad[0] - 1) if len(bad) else len(ok) - 1
+    return 2 * (int(p[last]) - 1) / int(r["N"]) if last >= 0 else 0.0
+
+
+def load_sweep_cache(folder, m0_threshold=M0_THRESHOLD):
     """Load the per-run .npz files written by partial_coherence_sweep.py.
+
+    α_c is recomputed from the stored per-load overlaps with
+    `alpha_c_from_run` (retrieval threshold `m0_threshold`).
 
     Parameters
     ----------
     folder : str
         Folder holding ``seed<k>/beta<..>_phi<..>pi_sigma<..>.npz`` files, e.g.
         ``cache/partial_coherence_micro/N50000_gamma0.1_Jii0``.
+    m0_threshold : float
+        Minimum target overlap for a load to count as retrieved.
 
     Returns
     -------
@@ -135,14 +167,18 @@ def load_sweep_cache(folder):
     cols = {"beta": [], "phi": [], "sigma": [], "alpha_c": []}
     for path in files:
         with np.load(path) as r:
-            for key, name in (("beta", "beta"), ("phi", "theta0"), ("sigma", "sigma"), ("alpha_c", "alpha_c")):
+            for key, name in (("beta", "beta"), ("phi", "theta0"), ("sigma", "sigma")):
                 cols[key].append(float(r[name]))
+            cols["alpha_c"].append(alpha_c_from_run(r, m0_threshold))
     return {k: np.array(v) for k, v in cols.items()}
 
 
-def load_data(path):
-    """Load α_c data from an AVG-N text file or from a partial_coherence_sweep.py cache folder."""
-    return load_sweep_cache(path) if os.path.isdir(path) else load_data_avgN(path)
+def load_data(path, m0_threshold=M0_THRESHOLD):
+    """Load α_c data from an AVG-N text file or from a partial_coherence_sweep.py cache folder.
+
+    `m0_threshold` applies to cache folders only (a text file holds α_c alone).
+    """
+    return load_sweep_cache(path, m0_threshold) if os.path.isdir(path) else load_data_avgN(path)
 
 
 def select(d, mask):
@@ -363,6 +399,10 @@ def main():
     parser.add_argument("--data", default=DATA_PATH,
                         help="α_c data: an AVG-N text file, or a cache folder written by "
                              "partial_coherence_sweep.py (default: %(default)s)")
+    parser.add_argument("--m0-threshold", type=float, default=M0_THRESHOLD,
+                        help="cache folders only: a load counts as retrieved if the target block "
+                             "wins and its overlap is >= this value; 0 = win only "
+                             "(default: %(default)s)")
     parser.add_argument("--out", default=None,
                         help="output figure (default: img/Fig3.pdf next to this script)")
     args = parser.parse_args()
@@ -373,7 +413,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     # --- load data and restrict to 3 <= β <= 50, σ_φ <= 5 ---
-    d = load_data(args.data)
+    d = load_data(args.data, args.m0_threshold)
     d = select(d, (d["beta"] >= 3.0) & (d["beta"] <= 50.0) & (d["sigma"] <= 5.0))
 
     # Fig. 3: keep φ <= 0.20π (φ = 0.25π, 0.30π sit in a qualitatively

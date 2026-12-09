@@ -215,7 +215,7 @@ def _cache_path_coherent(seed_mf):
         f"_T={T}_K={K}_L={L_cond}_M={M}"
         f"_{_angles_tag()}"
         f"_Nsamples={Nsamples}"
-        f"_Tinit={Tinit_coherent}"
+        f"_Tinit={Tinit_coherent}_ws{_WS_VERSION}"
         f"_seed={seed_mf}"
         f".npz"
     )
@@ -237,7 +237,7 @@ def _cache_path_coherent_ws(seed_mf, alpha, ws_init, light=True):
         f"_T={T}_L={L_cond}_M={M}"
         f"_{_angles_tag()}"
         f"_Nsamples={Nsamples}"
-        f"_Tinit={Tinit_coherent}"
+        f"_Tinit={Tinit_coherent}_ws{_WS_VERSION}"
         f"_seed={seed_mf}"
         f"_alpha={_tag_float(alpha)}"
         f"_init={_init_hash(ws_init)}"
@@ -353,9 +353,11 @@ def _save_cache(path, d):
     np.savez(path, keys=keys, vals=vals)
 
 
-# Bump this whenever the warm-start dict schema changes (e.g. z_cache → eps).
+# Bump this whenever the warm-start dict schema or its replay changes (e.g.
+# z_cache → eps; "16": the replay is done in float32 instead of float16;
+# "17": an m_only start draws its initial spins from the inherited m).
 # _load_ws treats any version mismatch as a cache miss rather than crashing.
-_WS_VERSION = "15"
+_WS_VERSION = "17"
 
 
 def _init_hash(init):
@@ -484,8 +486,8 @@ def apply_warm_start(sim, ws: dict) -> int:
 
     Forces the sampled (tanh_h, tau, x) for steps 0..Tinit-2 (via sim._force)
     so that ms/varrhos/varrho_mat/q_mat/tt_mat/tx_mat/C_accum/D_cache
-    reproduce the old run (to float16 precision, since tanh_h is stored as
-    float16), while R/S/K/G/L_chol/z_cache are rebuilt incrementally by
+    reproduce the old run exactly (the window is stored and replayed in the
+    solver's float32), while R/S/K/G/L_chol/z_cache are rebuilt incrementally by
     step() itself -- always leading principal blocks, so the Cholesky factor
     is self-consistent and needs no reconstruction.
 
@@ -511,7 +513,7 @@ def apply_warm_start(sim, ws: dict) -> int:
 
     # eps must be in place before any _compute_z; reset() already ran
     # _compute_z(0) against the throwaway random eps, so redo it.
-    sim.eps[:, :, 0:Tinit] = _t(ws['eps'], d=torch.float16)
+    sim.eps[:, :, 0:Tinit] = _t(ws['eps'])
     sim._compute_z(0)
 
     # Replay steps 0..Tinit-2 with the inherited samples forced
@@ -519,7 +521,7 @@ def apply_warm_start(sim, ws: dict) -> int:
         'Tinit':          Tinit,
         'x_samples':      _t(ws['x_samples'],      d=torch.int8),
         'tau_samples':    _t(ws['tau_samples'],    d=torch.int8),
-        'tanh_h_samples': _t(ws['tanh_h_samples'], d=torch.float16),
+        'tanh_h_samples': _t(ws['tanh_h_samples']),
     }
     with torch.no_grad():
         for t in range(Tinit - 1):
@@ -718,6 +720,10 @@ def compute_m_norm_coherent(alpha, seed_mf, ws_init=None, ws_mode="full", extrac
         Nsamples=Nsamples,
         mode="coherent",
         phi=eigen_angles.tolist(),
+        # m_only start: begin from the inherited overlap, so that the initial
+        # spin samples are drawn consistently with it (<x_0>_sigma = sigma . m)
+        # instead of with the default m_0 = (1, 0, ...).
+        m_init=(np.asarray(ws_init["ms"][-1]) if (ws_init is not None and ws_mode == "m_only") else None),
     )
     if ws_init is not None:
         if ws_mode == "m_only":
@@ -954,6 +960,9 @@ if __name__ == "__main__":
                              "(default: %(default)s)")
     parser.add_argument("--kind", choices=("both", "mf", "micro"), default="both",
                         help="mean-field ('mf'), microscopic ('micro') or both (default)")
+    parser.add_argument("--mf-seeds", type=int, nargs="+", metavar="SEED", default=None,
+                        help="seeds of the coherent MF replicates (default: n-reps-mf "
+                             "replicates, seeds 0 2000 4000 ...); one seed = one alpha chain")
     parser.add_argument("--micro-seeds", type=int, nargs="+", metavar="SEED", default=None,
                         help="seeds of the microscopic replicates (default: n-reps-micro "
                              "replicates, seeds 0 1000 2000 ...); one seed = one alpha chain")
@@ -983,6 +992,9 @@ if __name__ == "__main__":
     K = args.K
     Nsamples = args.Nsamples
     n_reps_mf = args.n_reps_mf
+    MF_SEEDS = (list(args.mf_seeds) if args.mf_seeds is not None
+                else [seed_base + 2000 * k for k in range(n_reps_mf)])   # offset from micro seeds (1000*k)
+    n_reps_mf = len(MF_SEEDS)
     N_spin = args.N_spin
     n_reps_micro = args.n_reps_micro
     MICRO_SEEDS = (list(args.micro_seeds) if args.micro_seeds is not None
@@ -1007,7 +1019,7 @@ if __name__ == "__main__":
         phi_str = ", ".join(f"phi_{j+1}={eigen_angles[j]/np.pi:.4f}π"
                             for j in range(len(eigen_angles)))
         print(f"Coherent pairs:  {phi_str}")
-        print(f"MF replicates: {n_reps_mf}, Nsamples: {Nsamples}, Tinit: {Tinit_coherent}",
+        print(f"MF replicates: seeds {MF_SEEDS}, Nsamples: {Nsamples}, Tinit: {Tinit_coherent}",
               f"warm_start_mode: {'cold_every_alpha' if COLD_START_EVERY_ALPHA else WARM_START_MODE}")
     if RUN_MICRO:
         print(f"Micro: N={N_spin}, seeds={MICRO_SEEDS}")
@@ -1067,8 +1079,7 @@ if __name__ == "__main__":
             print("[MF coherent] Cold-start mode: every alpha independent ...")
             for ia, alpha in enumerate(alphas):
                 print(f"\n[MF coherent] alpha = {alpha:.6f} ({ia+1}/{N_alpha})")
-                for k in range(n_reps_mf):
-                    seed_k = seed_base + 2000 * k  # Offset from micro seeds (1000*k)
+                for k, seed_k in enumerate(MF_SEEDS):
                     val, _ = cached_m_norm_coherent(alpha, seed_mf=seed_k, ws_init=None)
                     m_conj_all[ia, k] = val
         else:
@@ -1076,8 +1087,7 @@ if __name__ == "__main__":
             ws_init_conj = {}     # seed_k -> warm-start dict (last Tinit steps)
             prev_alpha_conj = {}  # k -> alpha used to produce ws_init_conj[seed_k]
             print("[MF coherent] Seeding replicates from alpha=0 ...")
-            for k in range(n_reps_mf):
-                seed_k = seed_base + 2000 * k
+            for k, seed_k in enumerate(MF_SEEDS):
                 val0, ws_init_conj[seed_k] = cached_m_norm_coherent(0.0, seed_mf=seed_k, ws_init=None)
                 prev_alpha_conj[k] = 0.0
                 # Store seeding result directly for the alpha=0 sweep point so we
@@ -1089,8 +1099,7 @@ if __name__ == "__main__":
                 if alpha == 0.0:
                     continue
                 print(f"\n[MF coherent] alpha = {alpha:.6f} ({ia+1}/{N_alpha})")
-                for k in range(n_reps_mf):
-                    seed_k = seed_base + 2000 * k
+                for k, seed_k in enumerate(MF_SEEDS):
                     # The seeding ws (alpha=0) has R_mat/K_mat/S_mat/G_mat grown
                     # under a regime where sqrt(alpha)*z = 0 — they can be
                     # arbitrarily large with zero effect on that run's own m.

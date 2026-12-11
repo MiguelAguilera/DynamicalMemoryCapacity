@@ -1192,7 +1192,7 @@ if __name__ == "__main__":
             ax.fill_between(alphas,
                             m_coherent_mean - m_coherent_err,
                             m_coherent_mean + m_coherent_err,
-                            color=c_conj_mi, alpha=0.2)
+                            color=c_conj_mf, alpha=0.2)
         if "coherent" in micro_results:
             mm, me = micro_results["coherent"]
             ax.errorbar(alphas, mm, yerr=me, fmt="o", color=c_conj_mi,
